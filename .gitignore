@@ -5,7 +5,18 @@ data/datasets/generated/*
 data/videos/*
 !data/videos/.gitkeep
 
+# SAM mask 运行产物（避免把大量图片/手工 mask 误提交）
+data/sam_mask/**
+!data/sam_mask/get_mask.py
+!data/sam_mask/.gitkeep
+
 demo_generation/outputs/*
+
+# DemoGen 本地调试产物
+demo_generation/pcd_restore_debug*.npy
+demo_generation/**/*.bak*
+*.bak
+*.bak.*
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

@@ -1,34 +1,56 @@
 #!/usr/bin/env python3
-"""
-auto_pipeline.py
------------------
-这个脚本是一个交互式的管道（pipeline）框架，用来把单个 HDF5 轨迹文件：
+"""DEPRECATED wrapper.
 
-- 导出 RGB 帧（命名为 6 位零填充的 jpg，例如 `000000.jpg`）
-- 将首帧复制到 `data/sam_mask/<h5_basename>/0/`（与仓库中 `get_mask.py` 的约定路径一致）
-- 调用 SAM mask 生成脚本（`get_mask.py`），并在此处暂停以便人工编辑/放置配置
-- 运行 `gen_demo.py`（由用户提供具体命令）来生成增强后的 episode
-- 根据生成结果写入 `loop_times.txt`，并可选调用描述/指令生成脚本
+The interactive helper was moved to `demo_generation.cli.auto_pipeline` to keep
+the `demo_generation/` project root cleaner.
 
-注意：该脚本较为保守，不会自动修改你的 config 或强制安装依赖；对于 SAM 部分若缺少 `lang_sam`，请先安装或手动准备 mask 文件。
-
-使用方式：
-    cd DemoGen/demo_generation
-    python3 auto_pipeline.py
-
-脚本采用交互方式询问 HDF5 路径、get_mask.py 路径以及 gen_demo 的运行命令。
+This file is kept for backward compatibility:
+  cd DemoGen/demo_generation
+  python3 auto_pipeline.py
 """
 
-import os
-import shutil
-import subprocess
-import h5py
-import io
-import numpy as np
-from PIL import Image
-import cv2
-import time
-import shutil
+from __future__ import annotations
+
+import pathlib
+import sys
+
+
+def main() -> None:
+    # Ensure the local package is importable when executed directly.
+    here = pathlib.Path(__file__).resolve().parent
+    if str(here) not in sys.path:
+        sys.path.insert(0, str(here))
+
+    from demo_generation.cli.auto_pipeline import main as _main
+
+    _main()
+
+
+def _ansi(code: str) -> str:
+    return f"\033[{code}m"
+
+
+def _colorize(s: str, code: str) -> str:
+    # Respect NO_COLOR and non-tty outputs
+    try:
+        import sys
+        if (not sys.stderr.isatty()) or os.environ.get('NO_COLOR') is not None:
+            return s
+    except Exception:
+        return s
+    return f"{_ansi(code)}{s}{_ansi('0')}"
+
+
+def info(msg: str):
+    print(_colorize(f"[INFO] {msg}", '34'))
+
+
+def warn(msg: str):
+    print(_colorize(f"[WARN] {msg}", '33'))
+
+
+def err(msg: str):
+    print(_colorize(f"[ERROR] {msg}", '31'))
 
 
 def save_rgb_frames_from_h5(h5_path, out_dir, camera_preference=('head_camera', 'left_camera', 'right_camera')):
@@ -195,7 +217,7 @@ def write_looptimes_for_generated(gen_output_dir, out_loop_times_path):
 
 
 def main():
-    print('交互式 DemoGen 开始...')
+    info('交互式 DemoGen 开始...')
 
     # 安全输入封装：捕获 Ctrl+C (KeyboardInterrupt) 并重新提示输入
     def safe_input(prompt=''):
@@ -219,7 +241,7 @@ def main():
     # 1) 询问 HDF5 路径
     h5_input = safe_input('请复制粘贴一条源 HDF5 文件的绝对路径（输入 skip 表示已完成此步并跳过；留空则退出）：').strip()
     if not h5_input:
-        print('已中止')
+        warn('已中止')
         return
 
     frames = []
@@ -229,7 +251,7 @@ def main():
         frames_dir = safe_input('你选择跳过 HDF5 导出。如果你已有导出的帧，请输入帧目录绝对路径（输入 skip 则继续跳过帧相关步骤）：').strip()
         if frames_dir and frames_dir.lower() != 'skip':
             if not os.path.exists(frames_dir):
-                print('指定的帧目录不存在：', frames_dir)
+                err(f'指定的帧目录不存在： {frames_dir}')
                 return
             frames = sorted([os.path.join(frames_dir, f) for f in os.listdir(frames_dir) if f.lower().endswith(('.jpg', '.png', '.jpeg'))])
             if not frames:
@@ -247,7 +269,7 @@ def main():
     else:
         h5_path = h5_input
         if not os.path.exists(h5_path):
-            print('未找到文件：', h5_path)
+            err(f'未找到文件： {h5_path}')
             return
         src_dir = os.path.dirname(h5_path)
 
@@ -277,13 +299,13 @@ def main():
 
     # 2) 导出帧到 HDF5 同目录（避免额外路径管理）
     # 2) 导出帧或使用已有帧
-    print('正在将帧保存到可视化目录 (vis_all) 或使用已有帧...')
+    info('正在将帧保存到可视化目录 (vis_all) 或使用已有帧...')
     if h5_path:
         try:
             frames = save_rgb_frames_from_h5(h5_path, vis_out_dir)
-            print('逐帧rgb可视化已保存到：', vis_out_dir)
+            info(f'逐帧rgb可视化已保存到： {vis_out_dir}')
         except Exception as e:
-            print('提取帧失败：', e)
+            err(f'提取帧失败： {e}')
             return
     else:
         # h5 跳过的情况下，若 frames_dir 已设置则 frames 已被填充
@@ -291,21 +313,21 @@ def main():
             print('未使用 HDF5 也未提供帧目录，跳过与帧相关的步骤。')
 
     if frames:
-        print(f'已保存/找到帧数量: {len(frames)}，首帧: {frames[0]}')
+        info(f'已保存/找到帧数量: {len(frames)}，首帧: {frames[0]}')
 
     # 3) 把首帧复制到 sam_mask 的约定目录，供 get_mask.py 使用
     # 3) 把首帧复制到 sam_mask 的约定目录，供 get_mask.py 使用
     sam_dest = None
     copy_prompt = safe_input('准备复制首帧到 sam_mask 文件夹以便 get_mask.py 使用（按 Enter 执行；输入 skip 表示已完成并跳过此步）：').strip()
     if copy_prompt.lower() == 'skip':
-        print('已跳过复制首帧步骤。')
+        info('已跳过复制首帧步骤。')
     else:
         if frames:
             try:
                 sam_dest = copy_first_frame_to_sam(frames, h5_path if h5_path else frames[0])
-                print('首帧已复制到', sam_dest)
+                info(f'首帧已复制到 {sam_dest}')
             except Exception as e:
-                print('复制首帧失败：', e)
+                warn(f'复制首帧失败： {e}')
                 # 继续，但 sam_dest 可能为 None
         else:
             # 没有可用帧
@@ -314,16 +336,16 @@ def main():
                 if os.path.exists(provided):
                     sam_dest = provided
                 else:
-                    print('指定路径不存在：', provided)
+                    err(f'指定路径不存在： {provided}')
                     sam_dest = None
             else:
-                print('跳过复制首帧。')
+                info('跳过复制首帧。')
 
     # 4) SAM mask 步骤：纯交互式，让用户在指定目录准备好掩码
     # 说明：脚本会把首帧复制到 sam_dest（由 copy_first_frame_to_sam 返回）。
     # 用户需在该目录中手动放置掩码文件（PNG/JPG），准备好后按回车继续。
-    print('\n下一步：准备 SAM 掩码（mask）')
-    print('首帧已复制到：', sam_dest)
+    print('\n' + _colorize('下一步：准备 SAM 掩码（mask）', '1;34'))
+    info(f'首帧已复制到： {sam_dest}')
     default_mask_dir = sam_dest
     mask_input = safe_input(f'请输入准备掩码的目录路径（默认: {default_mask_dir}；或输入 skip 表示掩码已准备好/跳过）：').strip()
     if mask_input.lower() == 'skip':
@@ -335,9 +357,9 @@ def main():
             print('未指定掩码目录，继续但不会检测掩码文件。')
         else:
             if not os.path.exists(mask_dir):
-                print('指定的掩码目录不存在，已创建：', mask_dir)
+                warn(f'指定的掩码目录不存在，已创建： {mask_dir}')
                 os.makedirs(mask_dir, exist_ok=True)
-            print('请在该目录放置掩码文件（例如 PNG/JPG），准备好后按回车继续。目录：', mask_dir)
+                info(f'请在该目录放置掩码文件（例如 PNG/JPG），准备好后按回车继续。目录： {mask_dir}')
             safe_input()
 
     # 检查掩码目录中是否存在掩码文件（png/jpg）以便提示用户
@@ -350,18 +372,19 @@ def main():
         mask_files = []
 
     if mask_files:
-        print(f'检测到 {len(mask_files)} 个掩码文件（示例: {mask_files[0]}）。')
+        info(f'检测到 {len(mask_files)} 个掩码文件（示例: {mask_files[0]}）。')
     else:
-        print('未检测到掩码文件。请确认你已将掩码放在目录中。')
+        warn('未检测到掩码文件。请确认你已将掩码放在目录中。')
 
     # 5) 暂停：让用户创建/调整 demogen 的 config 或其它手动必要文件
     cfg_input = safe_input('现在请为该源创建 demogen 配置并放置好，准备好后按回车继续（或输入 skip 表示已完成）：').strip()
     if cfg_input.lower() == 'skip':
         print('跳过 demogen 配置准备步骤。')
 
-    # 6) 运行 gen_demo：使用仓库自带的 `gen_demo.sh`，并引导用户输入参数以减少拼写错误
-    print('\n现在将使用仓库中的 `gen_demo.sh` 脚本来运行生成。')
-    print('如果你更倾向于直接提供完整命令，也可以直接输入（留空则使用交互式参数）')
+    # 6) 运行 gen_demo：优先使用 scripts_sh/pipeline.sh（更贴近 RoboTwin scripts_sh 风格，可批处理、非交互）
+    print('\n现在将优先推荐使用 `demo_generation/scripts_sh/pipeline.sh` 来运行生成（更自动化/可批处理）。')
+    print('提示：mask 步骤仍需你按当前流程手动准备（本脚本不会无脑自动化 LangSAM）。')
+    print('如果你更倾向于直接提供完整命令，也可以直接输入（留空则使用交互式参数）。')
     direct_cmd = safe_input('若要直接提供完整命令请粘贴到此（输入 skip 跳过 gen_demo；留空使用交互式参数）：').strip()
     demo_dir = os.path.dirname(__file__)
     if direct_cmd.lower() == 'skip':
@@ -384,19 +407,31 @@ def main():
         n_gen_per_source = safe_input(f'每源生成数量 `n_gen_per_source`（整数，默认: {default_n}）：').strip() or default_n
         render_video = safe_input(f'是否渲染视频 `render_video`（True/False，默认: {default_render}）：').strip() or default_render
 
-        # 最终命令使用仓库里的 `gen_demo.sh` wrapper
+        # 最终命令：优先使用 scripts_sh/pipeline.sh（会按统一路径推断 source_h5，并 override source_path/mask_demo_ids）
+        # 仍然保留 gen_demo.sh 作为 fallback（兼容旧流程）。
+        pipeline_cmd = (
+            f"bash scripts_sh/pipeline.sh --demogen_task {task} "
+            f"--task_name {task_name} --task_config loop1-8-all --episode_idx {idx} "
+            f"--stage gen --range {gen_range} --mode {gen_mode} --n_gen {n_gen_per_source} --render_video {render_video}"
+        )
         sh_cmd = f"sh gen_demo.sh {task} {gen_range} {gen_mode} {n_gen_per_source} {render_video}"
 
         # 优先使用 `conda run -n demogen` 来在指定 conda 环境中执行，避免找不到包
         # 如果系统 PATH 中找不到 conda，则回退到 eval/activate 的方式（会尝试 source ~/.bashrc）
         if shutil.which('conda'):
-            print('检测到 `conda` 可用，使用 `conda run -n demogen` 执行命令。')
-            # 使用列表形式避免 shell 转义问题
-            rc = subprocess.call(['conda', 'run', '-n', 'demogen', '--no-capture-output', 'bash', '-lc', sh_cmd])
+            print('检测到 `conda` 可用，优先用 scripts_sh/pipeline.sh 执行（更自动化）。')
+            rc = subprocess.call(['conda', 'run', '-n', 'demogen', '--no-capture-output', 'bash', '-lc', pipeline_cmd])
+            if rc != 0:
+                print(f'pipeline.sh 返回非零退出码：{rc}，将回退到旧的 gen_demo.sh 方式。')
+                rc = subprocess.call(['conda', 'run', '-n', 'demogen', '--no-capture-output', 'bash', '-lc', sh_cmd])
         else:
-            full = f"bash -lc 'cd {demo_dir} && eval \"$(conda shell.bash hook)\" >/dev/null 2>&1 || true; source ~/.bashrc >/dev/null 2>&1; conda activate demogen >/dev/null 2>&1 && {sh_cmd}'"
-            print('未在 PATH 中找到 `conda`，尝试通过 source ~/.bashrc + conda activate 来激活环境。将要执行：', full)
+            full = f"bash -lc 'cd {demo_dir} && source ~/.bashrc >/dev/null 2>&1; {pipeline_cmd}'"
+            print('未在 PATH 中找到 `conda`，尝试直接运行 pipeline.sh。将要执行：', full)
             rc = subprocess.call(full, shell=True)
+            if rc != 0:
+                full2 = f"bash -lc 'cd {demo_dir} && eval \"$(conda shell.bash hook)\" >/dev/null 2>&1 || true; source ~/.bashrc >/dev/null 2>&1; conda activate demogen >/dev/null 2>&1 && {sh_cmd}'"
+                print('pipeline.sh 失败，回退尝试旧的 gen_demo.sh（需要 conda activate）。将要执行：', full2)
+                rc = subprocess.call(full2, shell=True)
 
         if rc != 0:
             print(f'警告：gen_demo 执行返回非零退出码：{rc}。请在终端手动运行下面的命令以调试：')
@@ -454,5 +489,5 @@ def main():
     print('管道执行完成。')
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

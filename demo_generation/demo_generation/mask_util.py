@@ -1,3 +1,4 @@
+import os
 import re
 import numpy as np
 from scipy.spatial.transform import Rotation as R
@@ -61,6 +62,16 @@ image_size = (1920, 1080)
 ##############################################
 
 
+# 控制调试输出（默认关闭）：
+#   DEMOGEN_DEBUG_MASK=1  开启打印与 npy 落盘
+_DEBUG_MASK = os.environ.get("DEMOGEN_DEBUG_MASK", "0") in {"1", "true", "True", "YES", "yes"}
+
+
+def _dbg(*args, **kwargs):
+    if _DEBUG_MASK:
+        print(*args, **kwargs)
+
+
 
 def inverse_extrinsic_matrix(matrix):
     R = matrix[:3, :3]
@@ -82,8 +93,12 @@ def restore_original_pcd(transformed_points):
     # 再将 x 轴取反
     xyz_trans[:, 0] *= -1
     restored_points = np.hstack((xyz_trans, rgb))
-    np.save('pcd_restore_debug.npy', restored_points)
-    print(f"[DEBUG] restore_original_pcd: saved to pcd_restore_debug.npy, shape: {restored_points.shape}, xyz min: {xyz_trans.min(axis=0)}, max: {xyz_trans.max(axis=0)}")
+    if _DEBUG_MASK:
+        np.save('pcd_restore_debug.npy', restored_points)
+        _dbg(
+            f"[DEBUG] restore_original_pcd: saved to pcd_restore_debug.npy, shape: {restored_points.shape}, "
+            f"xyz min: {xyz_trans.min(axis=0)}, max: {xyz_trans.max(axis=0)}"
+        )
     return restored_points
 
 def project_points_to_image(point_cloud, K, R=np.eye(3), T=np.zeros(3)):
@@ -101,21 +116,21 @@ def filter_points_by_mask(points, mask, intrinsic_matrix, image_size):
     projected_points = project_points_to_image(points, intrinsic_matrix, R=np.eye(3), T=np.zeros(3))
     pixel_coords = np.floor(projected_points).astype(int)
     # 调试：输出投影坐标和有效点统计
-    print(f"[DEBUG] pixel_coords min: {pixel_coords.min(axis=0)}, max: {pixel_coords.max(axis=0)}")
-    print(f"[DEBUG] mask shape: {mask.shape}, image_size: {image_size}")
+    _dbg(f"[DEBUG] pixel_coords min: {pixel_coords.min(axis=0)}, max: {pixel_coords.max(axis=0)}")
+    _dbg(f"[DEBUG] mask shape: {mask.shape}, image_size: {image_size}")
     valid_points = (pixel_coords[:, 0] >= 0) & (pixel_coords[:, 0] < image_size[0]) & \
                    (pixel_coords[:, 1] >= 0) & (pixel_coords[:, 1] < image_size[1])
-    print(f"[DEBUG] valid_points count: {np.sum(valid_points)} / {len(points)}")
+    _dbg(f"[DEBUG] valid_points count: {np.sum(valid_points)} / {len(points)}")
     if np.sum(valid_points) > 0:
         mask_values = mask[pixel_coords[valid_points, 1], pixel_coords[valid_points, 0]]
-        print(f"[DEBUG] mask_values True count: {np.sum(mask_values)} / {len(mask_values)}")
+        _dbg(f"[DEBUG] mask_values True count: {np.sum(mask_values)} / {len(mask_values)}")
     else:
         mask_values = np.array([])
-        print("[DEBUG] No valid points in mask range!")
+        _dbg("[DEBUG] No valid points in mask range!")
     final_mask = np.zeros(len(points), dtype=bool)
     final_mask[valid_points] = mask_values
     filtered_points = points[final_mask]
-    print(f"[DEBUG] filtered_points shape: {filtered_points.shape}")
+    _dbg(f"[DEBUG] filtered_points shape: {filtered_points.shape}")
     return filtered_points
 
 def trans_pcd(points):

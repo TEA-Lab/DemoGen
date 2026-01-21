@@ -1,37 +1,20 @@
-import numpy as np
-import h5py
-import os
-import cv2
+#!/usr/bin/env python3
+"""DEPRECATED wrapper.
 
-def _decode_rgb_image(rgb_dataset):
-    """解码首帧RGB图像数据集"""
-    camera_bits = rgb_dataset[0]
-    camera_img = cv2.imdecode(np.frombuffer(camera_bits, np.uint8), cv2.IMREAD_COLOR)
-    return camera_img
+Use the reusable CLI instead:
+  python3 tools/h5_export_rgb.py --h5 <episode.hdf5> --out_dir <dir> --camera head_camera --frame 0
+"""
 
-def save_first_rgb_frame_from_h5(h5_file_path, output_dir):
-    # 创建输出目录
-    rgb_output_dir = os.path.join(output_dir, 'rgb')
-    os.makedirs(rgb_output_dir, exist_ok=True)
+from __future__ import annotations
 
-    # 打开h5文件
-    with h5py.File(h5_file_path, 'r') as h5_file:
-        rgb_data = h5_file['observation/head_camera/rgb']
-        # 解码首帧RGB图像
-        rgb_frame = _decode_rgb_image(rgb_data)
-        # 保存首帧，文件名为000000.png
-        rgb_frame_path = os.path.join(rgb_output_dir, 'mask.jpg')
-        save_image(rgb_frame, rgb_frame_path)
+import pathlib
+import runpy
 
-def save_image(image_array, file_path):
-    from PIL import Image
-    image = Image.fromarray(image_array)
-    image.save(file_path)
 
-def new_func(i):
-    h5_file_path = f'/home/lemonhdl/workspace/DemoGen/data/datasets/robotwin_ori/beat_block_hammer/loop1-8-all/data/episode{i}.hdf5'
-    output_dir = f'/home/lemonhdl/workspace/DemoGen/data/sam_mask/beat_block_hammer/block'
-    os.makedirs(output_dir, exist_ok=True)
-    save_first_rgb_frame_from_h5(h5_file_path, output_dir)
+def main() -> None:
+    tool = pathlib.Path(__file__).resolve().parent / "tools" / "h5_export_rgb.py"
+    runpy.run_path(str(tool), run_name="__main__")
 
-new_func(i=0)  # 示例调用，处理episode0.hdf5
+
+if __name__ == "__main__":
+    main()

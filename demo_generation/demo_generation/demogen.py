@@ -24,6 +24,14 @@ class DemoGen:
     def __init__(self, cfg):
         self.data_root = cfg.data_root
         self.source_name = cfg.source_name
+
+        # Optional: allow directly specifying the source data path (HDF5 or zarr)
+        # This avoids interactive prompts when the expected zarr is missing.
+        self.source_path = None
+        try:
+            self.source_path = getattr(cfg, 'source_path', None)
+        except Exception:
+            self.source_path = None
         
         self.task_n_object = cfg.task_n_object
         self.use_linear_interpolation = cfg.use_linear_interpolation
@@ -32,6 +40,67 @@ class DemoGen:
         self.use_manual_parsing_frames = cfg.use_manual_parsing_frames
         self.parsing_frames = cfg.parsing_frames
         self.mask_names = cfg.mask_names
+
+        # Optional: map source demo index -> mask folder index.
+        # This is useful when running DemoGen on a single RoboTwin episode*.hdf5
+        # but you want masks stored under the original episode index (to avoid overwriting).
+        #
+        # Priority:
+        #   1) mask_demo_ids[demo_idx] if provided
+        #   2) demo_idx + mask_demo_idx_offset
+        try:
+            self.mask_demo_idx_offset = int(getattr(cfg, 'mask_demo_idx_offset', 0) or 0)
+        except Exception:
+            self.mask_demo_idx_offset = 0
+        try:
+            _ids = getattr(cfg, 'mask_demo_ids', None)
+            if _ids is None:
+                self.mask_demo_ids = None
+            else:
+                # OmegaConf ListConfig -> list
+                self.mask_demo_ids = [int(x) for x in list(_ids)]
+        except Exception:
+            self.mask_demo_ids = None
+
+        # Visibility clipping settings (optional)
+        try:
+            self.enable_visibility_clipping = bool(getattr(cfg, 'enable_visibility_clipping', True))
+        except Exception:
+            self.enable_visibility_clipping = True
+        try:
+            self.visibility_camera = getattr(cfg, 'visibility_camera', 'head_camera')
+        except Exception:
+            self.visibility_camera = 'head_camera'
+
+        # Pointcloud sampling strategy (to align with RoboTwin Camera.get_pcd behavior)
+        # RoboTwin uses FPS (pytorch3d.sample_farthest_points) when pcd_down_sample_num > 0.
+        # Here we default to FPS so synthetic data matches deployment preprocessing.
+        try:
+            self.pcd_sampling = str(getattr(cfg, 'pcd_sampling', 'fps')).lower()
+        except Exception:
+            self.pcd_sampling = 'fps'
+        try:
+            self.pcd_fps_use_cuda = bool(getattr(cfg, 'pcd_fps_use_cuda', True))
+        except Exception:
+            self.pcd_fps_use_cuda = True
+        try:
+            self.pcd_fps_random_start = bool(getattr(cfg, 'pcd_fps_random_start', True))
+        except Exception:
+            self.pcd_fps_random_start = True
+
+        # Optional bbox crop (match RoboTwin Camera.pcd_crop / pcd_crop_bbox)
+        try:
+            self.pcd_crop = bool(getattr(cfg, 'pcd_crop', False))
+        except Exception:
+            self.pcd_crop = False
+        try:
+            self.pcd_crop_bbox = np.array(getattr(
+                cfg,
+                'pcd_crop_bbox',
+                [[-0.6, -0.35, 0.7401], [0.6, 0.35, 2.0]]
+            ), dtype=np.float32)
+        except Exception:
+            self.pcd_crop_bbox = np.array([[-0.6, -0.35, 0.7401], [0.6, 0.35, 2.0]], dtype=np.float32)
 
         self.gen_name = cfg.generation.range_name
         self.object_trans_range = cfg.trans_range[self.gen_name]["object"]
@@ -42,6 +111,17 @@ class DemoGen:
         if self.render_video:
             cprint("[NOTE] Rendering video is enabled. It takes ~10s to render a single generated trajectory.", "yellow")
         self.gen_mode = cfg.generation.mode
+
+        # Resolve source data path
+        if self.source_path is not None and str(self.source_path).strip() != "":
+            source_zarr = os.path.expanduser(str(self.source_path))
+            if not os.path.isabs(source_zarr):
+                # interpret relative to repo's data_root
+                source_zarr = os.path.join(self.data_root, source_zarr)
+            if not os.path.exists(source_zarr):
+                raise FileNotFoundError(f"Source path not found: {source_zarr}")
+            self._load_from_zarr(source_zarr)
+            return
 
         source_dir = os.path.join(self.data_root, "datasets", "source")
         source_zarr = os.path.join(source_dir, self.source_name + ".zarr")
@@ -87,7 +167,60 @@ class DemoGen:
                 import h5py
             except Exception:
                 raise RuntimeError('h5py is required to load .hdf5 files. Please install h5py in your environment.')
+            # Cache source path and layout info for later HDF5 saving (to match source structure)
+            self._source_h5_path = os.path.expanduser(str(zarr_path))
+            self._source_joint_action_layout = None
+            # Cache camera parameters for visibility clipping during generation
+            self._source_camera = {}
             with h5py.File(os.path.expanduser(zarr_path), 'r') as f:
+                # Record joint_action sub-key layout (for slicing joint_action/vector)
+                try:
+                    if 'joint_action' in f and isinstance(f['joint_action'], h5py.Group):
+                        ja = f['joint_action']
+                        order = [k for k in ['left_arm', 'left_gripper', 'right_arm', 'right_gripper'] if k in ja]
+                        dims = {}
+                        for k in order:
+                            shp = ja[k].shape
+                            # expected: (T, D) or (T,)
+                            if len(shp) == 1:
+                                dims[k] = 1
+                            elif len(shp) >= 2:
+                                dims[k] = int(shp[-1])
+                        # Only keep layout when it is meaningful
+                        if order and all(k in dims for k in order):
+                            self._source_joint_action_layout = {
+                                'order': order,
+                                'dims': dims,
+                            }
+                except Exception:
+                    self._source_joint_action_layout = None
+
+                # Cache observation camera params if present (RoboTwin HDF5 layout)
+                try:
+                    if 'observation' in f and isinstance(f['observation'], h5py.Group):
+                        obs = f['observation']
+                        for cam_name in obs.keys():
+                            camg = obs[cam_name]
+                            if not isinstance(camg, h5py.Group):
+                                continue
+                            entry = {}
+                            for kk in ['intrinsic_cv', 'extrinsic_cv', 'cam2world_gl']:
+                                if kk in camg:
+                                    entry[kk] = camg[kk][()]
+                            # infer image size from depth or intrinsic
+                            if 'depth' in camg:
+                                d = camg['depth']
+                                if len(d.shape) >= 3:
+                                    entry['height'] = int(d.shape[1])
+                                    entry['width'] = int(d.shape[2])
+                            if 'width' not in entry or 'height' not in entry:
+                                # default RoboTwin render size
+                                entry['width'] = 320
+                                entry['height'] = 240
+                            self._source_camera[cam_name] = entry
+                except Exception:
+                    self._source_camera = {}
+
                 # Try multiple common names used across datasets/collectors
                 def _read_first(keys):
                     for k in keys:
@@ -126,6 +259,15 @@ class DemoGen:
                 if point_cloud is None:
                     raise KeyError('HDF5 file missing "point_cloud" or "pointcloud" dataset')
 
+                # cache point count for later resampling
+                try:
+                    if hasattr(point_cloud, 'shape') and len(point_cloud.shape) >= 2:
+                        self._pcd_num = int(point_cloud.shape[1])
+                    else:
+                        self._pcd_num = 2048
+                except Exception:
+                    self._pcd_num = 2048
+
                 if 'episode_ends' in f:
                     episode_ends = f['episode_ends'][:]
                 else:
@@ -148,8 +290,256 @@ class DemoGen:
             self.replay_buffer = ReplayBuffer.copy_from_path(
                 zarr_path, keys=['state', 'action', 'point_cloud'])
 
+            # cache point count for later resampling
+            try:
+                demo0 = self.replay_buffer.get_episode(0)
+                pc0 = demo0.get('point_cloud', None)
+                if pc0 is not None and hasattr(pc0, 'shape') and len(pc0.shape) >= 2:
+                    self._pcd_num = int(pc0.shape[1])
+                else:
+                    self._pcd_num = 2048
+            except Exception:
+                self._pcd_num = 2048
+
         self.n_source_episodes = self.replay_buffer.n_episodes
         self.demo_name = os.path.basename(zarr_path).split(".")[0]
+
+    def _get_visibility_cameras(self):
+        """Return a list of camera names used for visibility clipping."""
+        cam = None
+        try:
+            cam = getattr(self, 'visibility_camera', None)
+        except Exception:
+            cam = None
+        if cam is None:
+            # cfg optional
+            try:
+                cam = getattr(self, 'cfg_visibility_camera', None)
+            except Exception:
+                cam = None
+        if cam is None:
+            cam = 'head_camera'
+
+        if isinstance(cam, str) and cam.lower() in ['all', 'any']:
+            cams = list(getattr(self, '_source_camera', {}).keys())
+            return cams if cams else ['head_camera']
+
+        return [cam] if isinstance(cam, str) else ['head_camera']
+
+    def _get_camera_params(self, cam_name: str, frame_idx: int):
+        """Get (K, E, width, height) for a camera at a given frame index.
+
+        K: (3,3) intrinsic
+        E: (3,4) extrinsic (world->cam, CV convention as stored in RoboTwin)
+        """
+        cam = getattr(self, '_source_camera', {}).get(cam_name, None)
+        if cam is None:
+            return None
+        K = cam.get('intrinsic_cv', None)
+        E = cam.get('extrinsic_cv', None)
+        if K is None or E is None:
+            return None
+        K = np.asarray(K)
+        E = np.asarray(E)
+
+        # Select per-frame matrices if time dimension exists
+        if K.ndim == 3:
+            fi = min(max(int(frame_idx), 0), K.shape[0] - 1)
+            Kf = K[fi]
+        else:
+            Kf = K
+        if E.ndim == 3:
+            fi = min(max(int(frame_idx), 0), E.shape[0] - 1)
+            Ef = E[fi]
+        else:
+            Ef = E
+
+        width = int(cam.get('width', 320))
+        height = int(cam.get('height', 240))
+        return Kf.astype(np.float64), Ef.astype(np.float64), width, height
+
+    @staticmethod
+    def _visibility_mask_world_pcd(pcd_xyz: np.ndarray, K: np.ndarray, E: np.ndarray, width: int, height: int,
+                                  mode: str = 'frustum', z_min: float = 1e-6):
+        """Compute visibility mask for world-coordinate point cloud using CV intrinsics/extrinsics.
+
+        mode:
+          - 'behind': only keep points with Z_cam > z_min
+          - 'frustum': keep points with Z_cam > z_min and projected pixels in image bounds
+        """
+        if pcd_xyz.size == 0:
+            return np.zeros((0,), dtype=bool)
+        ones = np.ones((pcd_xyz.shape[0], 1), dtype=np.float64)
+        Xh = np.hstack([pcd_xyz.astype(np.float64), ones])
+        Xc = (E @ Xh.T).T  # (N,3)
+        z = Xc[:, 2]
+        in_front = z > z_min
+        if mode == 'behind':
+            return in_front
+        valid = in_front
+        if not np.any(valid):
+            return valid
+        x = Xc[valid, 0] / z[valid]
+        y = Xc[valid, 1] / z[valid]
+        u = K[0, 0] * x + K[0, 2]
+        v = K[1, 1] * y + K[1, 2]
+        inside = (u >= 0) & (u < float(width)) & (v >= 0) & (v < float(height))
+        out = np.zeros_like(valid)
+        out[valid] = inside
+        return out
+
+    def _clip_pcd_by_visibility(self, pcd: np.ndarray, frame_idx: int, mode: str):
+        """Clip (N,6) point cloud using configured camera(s)."""
+        if pcd is None:
+            return pcd
+        if pcd.size == 0:
+            return pcd
+        cams = self._get_visibility_cameras()
+        masks = None
+        for cam_name in cams:
+            params = self._get_camera_params(cam_name, frame_idx)
+            if params is None:
+                continue
+            K, E, w, h = params
+            m = self._visibility_mask_world_pcd(pcd[:, :3], K, E, w, h, mode=mode)
+            masks = m if masks is None else (masks | m)  # union visibility
+        if masks is None:
+            return pcd
+        return pcd[masks]
+
+    @staticmethod
+    def _resample_pcd_random(pcd: np.ndarray, target_n: int):
+        """Random resample/pad to fixed N (fallback)."""
+        if target_n <= 0:
+            return pcd
+        if pcd is None:
+            return pcd
+        if pcd.size == 0 or pcd.shape[0] == 0:
+            return np.zeros((target_n, 6), dtype=np.float32)
+        n = int(pcd.shape[0])
+        if n == target_n:
+            return pcd
+        replace = n < target_n
+        idx = np.random.choice(n, size=target_n, replace=replace)
+        return pcd[idx]
+
+    @staticmethod
+    def _fps_indices_torch(xyz: np.ndarray, k: int, use_cuda: bool = True, random_start: bool = True):
+        """Farthest Point Sampling indices using a simple torch implementation.
+
+        This mirrors RoboTwin's intent (pytorch3d FPS) without requiring pytorch3d.
+        Returns (k,) int64 indices. If N < k, it will still return k indices with repeats.
+        """
+        if k <= 0:
+            return np.zeros((0,), dtype=np.int64)
+        if xyz is None or xyz.size == 0:
+            return np.zeros((k,), dtype=np.int64)
+        n = int(xyz.shape[0])
+        if n <= 0:
+            return np.zeros((k,), dtype=np.int64)
+
+        try:
+            import torch
+        except Exception:
+            # fallback to random
+            if n >= k:
+                return np.random.choice(n, size=k, replace=False).astype(np.int64)
+            return np.random.choice(n, size=k, replace=True).astype(np.int64)
+
+        # Some environments report CUDA available but kernels are not compatible (e.g., "no kernel image").
+        # In that case, fall back to CPU.
+        prefer_cuda = bool(use_cuda and torch.cuda.is_available())
+
+        def _run(device: 'torch.device'):
+            pts = torch.as_tensor(xyz[:, :3], dtype=torch.float32, device=device)
+
+            if n < k:
+                # keep all points, pad with random repeats
+                pad = torch.randint(0, n, (k - n,), device=device)
+                idx = torch.cat([torch.arange(n, device=device), pad], dim=0)
+                return idx
+
+            # FPS without replacement
+            idx = torch.empty((k,), dtype=torch.long, device=device)
+            dist = torch.full((n,), 1e10, dtype=torch.float32, device=device)
+            farthest = int(torch.randint(0, n, (1,), device=device).item()) if random_start else 0
+            for i in range(k):
+                idx[i] = farthest
+                centroid = pts[farthest].view(1, 3)
+                d = torch.sum((pts - centroid) ** 2, dim=1)
+                dist = torch.minimum(dist, d)
+                farthest = int(torch.argmax(dist).item())
+            return idx
+
+        try:
+            device = torch.device('cuda') if prefer_cuda else torch.device('cpu')
+            idx = _run(device)
+        except Exception as e:
+            # CUDA failures are common on mismatched driver/arch; silently fallback.
+            try:
+                idx = _run(torch.device('cpu'))
+            except Exception:
+                if n >= k:
+                    return np.random.choice(n, size=k, replace=False).astype(np.int64)
+                return np.random.choice(n, size=k, replace=True).astype(np.int64)
+
+        return idx.detach().to('cpu').numpy().astype(np.int64)
+
+    def _resample_pcd(self, pcd: np.ndarray, target_n: int):
+        """Resample/pad a point cloud to fixed N using configured strategy.
+
+        Strategy:
+          - 'fps' (default): farthest point sampling on xyz; if insufficient points, pad with repeats.
+          - 'random': random resample.
+        """
+        if target_n <= 0:
+            return pcd
+        if pcd is None:
+            return pcd
+        if pcd.size == 0 or pcd.shape[0] == 0:
+            return np.zeros((target_n, 6), dtype=np.float32)
+        n = int(pcd.shape[0])
+        if n == target_n:
+            return pcd
+
+        mode = str(getattr(self, 'pcd_sampling', 'fps')).lower()
+        if mode == 'random':
+            return self._resample_pcd_random(pcd, target_n)
+
+        # fps
+        idx = self._fps_indices_torch(
+            pcd[:, :3],
+            target_n,
+            use_cuda=bool(getattr(self, 'pcd_fps_use_cuda', True)),
+            random_start=bool(getattr(self, 'pcd_fps_random_start', True))
+        )
+        # idx may contain repeats
+        try:
+            return pcd[idx]
+        except Exception:
+            return self._resample_pcd_random(pcd, target_n)
+
+    def _post_clip_and_resample(self, pcd: np.ndarray, frame_idx: int):
+        """Post process pointcloud: frustum clip then resample to fixed N."""
+        if not getattr(self, 'enable_visibility_clipping', False):
+            return pcd
+        clipped = self._clip_pcd_by_visibility(pcd, frame_idx, mode='frustum')
+
+        # RoboTwin-style bbox crop in world frame (optional)
+        if getattr(self, 'pcd_crop', False) and clipped is not None and clipped.size != 0:
+            try:
+                bb = np.asarray(getattr(self, 'pcd_crop_bbox', None), dtype=np.float32)
+                if bb is not None and bb.shape == (2, 3):
+                    mn = bb[0].astype(np.float32)
+                    mx = bb[1].astype(np.float32)
+                    xyz = clipped[:, :3].astype(np.float32)
+                    inside = np.all((xyz >= mn) & (xyz <= mx), axis=1)
+                    clipped = clipped[inside]
+            except Exception:
+                pass
+
+        target_n = int(getattr(self, '_pcd_num', 2048))
+        return self._resample_pcd(clipped, target_n)
     
     def generate_trans_vectors(self, trans_range, n_demos, mode="random"):
         """
@@ -201,12 +591,26 @@ class DemoGen:
     
     def get_objects_pcd_from_sam_mask(self, pcd, demo_idx, object_or_target="object"):
         assert object_or_target in ["object", "target"]
-        mask = imageio.imread(os.path.join(self.data_root, f"sam_mask/{self.source_name}/{demo_idx}/{self.mask_names[object_or_target]}.jpg"))
+        # Resolve which mask folder index to use for this demo.
+        mask_demo_idx = int(demo_idx) + int(getattr(self, 'mask_demo_idx_offset', 0) or 0)
+        try:
+            ids = getattr(self, 'mask_demo_ids', None)
+            if ids is not None and len(ids) > int(demo_idx):
+                mask_demo_idx = int(ids[int(demo_idx)])
+        except Exception:
+            pass
+
+        mask = imageio.imread(
+            os.path.join(
+                self.data_root,
+                f"sam_mask/{self.source_name}/{mask_demo_idx}/{self.mask_names[object_or_target]}.jpg",
+            )
+        )
         mask = mask > 128
         filtered_pcd = restore_and_filter_pcd(pcd, mask)
         # If filter removed all points, dump debug info for inspection and warn
         if filtered_pcd.size == 0:
-            debug_dir = os.path.join(self.data_root, 'debug_masks', self.source_name, str(demo_idx))
+            debug_dir = os.path.join(self.data_root, 'debug_masks', self.source_name, str(mask_demo_idx))
             os.makedirs(debug_dir, exist_ok=True)
             try:
                 # save original pcd and mask for inspection
@@ -402,12 +806,19 @@ class DemoGen:
                     traj_states.append(state)
                     
                     source_pcd = source_demo["point_cloud"][current_frame].copy()
+                    if self.enable_visibility_clipping:
+                        # Pre-clip: remove points behind camera
+                        source_pcd = self._clip_pcd_by_visibility(source_pcd, current_frame, mode='behind')
                     pcd_obj, pcd_tar, pcd_robot = self.pcd_divide(source_pcd, [obj_bbox, tar_bbox])
                     # visualizer.visualize_pointcloud(pcd_robot)
                     pcd_obj = self.pcd_translate(pcd_obj, obj_trans_vec)
                     pcd_tar = self.pcd_translate(pcd_tar, tar_trans_vec)
                     pcd_robot = self.pcd_translate(pcd_robot, trans_sofar)
-                    traj_pcds.append(np.concatenate([pcd_robot, pcd_obj, pcd_tar], axis=0))
+                    merged = np.concatenate([pcd_robot, pcd_obj, pcd_tar], axis=0)
+                    if self.enable_visibility_clipping:
+                        # Post-clip: remove points outside camera FoV, then resample back to fixed N
+                        merged = self._post_clip_and_resample(merged, current_frame)
+                    traj_pcds.append(merged)
 
                     current_frame += 1
                 ############## stage {motion-1} ends #############
@@ -424,10 +835,15 @@ class DemoGen:
                     traj_states.append(state)
                     
                     source_pcd = source_demo["point_cloud"][current_frame].copy()
+                    if self.enable_visibility_clipping:
+                        source_pcd = self._clip_pcd_by_visibility(source_pcd, current_frame, mode='behind')
                     pcd_tar, pcd_obj_robot = self.pcd_divide(source_pcd, [tar_bbox])
                     pcd_tar = self.pcd_translate(pcd_tar, tar_trans_vec)
                     pcd_obj_robot = self.pcd_translate(pcd_obj_robot, trans_sofar)
-                    traj_pcds.append(np.concatenate([pcd_obj_robot, pcd_tar], axis=0))
+                    merged = np.concatenate([pcd_obj_robot, pcd_tar], axis=0)
+                    if self.enable_visibility_clipping:
+                        merged = self._post_clip_and_resample(merged, current_frame)
+                    traj_pcds.append(merged)
 
                     current_frame += 1
                     is_stage_motion2 = current_frame >= motion_2_frame
@@ -473,16 +889,29 @@ class DemoGen:
                     traj_states.append(state)
 
                     source_pcd = source_demo["point_cloud"][current_frame].copy()
+                    if self.enable_visibility_clipping:
+                        source_pcd = self._clip_pcd_by_visibility(source_pcd, current_frame, mode='behind')
                     pcd_tar, pcd_obj_robot = self.pcd_divide(source_pcd, [tar_bbox])
                     pcd_tar = self.pcd_translate(pcd_tar, tar_trans_vec)
                     pcd_obj_robot = self.pcd_translate(pcd_obj_robot, trans_sofar)
-                    traj_pcds.append(np.concatenate([pcd_obj_robot, pcd_tar], axis=0))
+                    merged = np.concatenate([pcd_obj_robot, pcd_tar], axis=0)
+                    if self.enable_visibility_clipping:
+                        merged = self._post_clip_and_resample(merged, current_frame)
+                    traj_pcds.append(merged)
 
                     current_frame += 1
                 ############## stage {motion-2} ends #############
                     
                 ############# stage {skill-2} starts #############
                 later_frames = self.translate_all_frames(source_demo, tar_trans_vec, current_frame)
+                if self.enable_visibility_clipping and later_frames.get('point_cloud', None) is not None:
+                    # Post-clip later frames (use corresponding frame indices in source)
+                    pcds_later = later_frames['point_cloud']
+                    clipped = []
+                    for off in range(len(pcds_later)):
+                        fi = current_frame + off
+                        clipped.append(self._post_clip_and_resample(pcds_later[off], fi))
+                    later_frames['point_cloud'] = np.stack(clipped, axis=0)
                 ############# stage {skill-2} ends #############
 
                 generated_episode = {
@@ -606,10 +1035,16 @@ class DemoGen:
                     traj_states.append(state)
                     
                     source_pcd = source_demo["point_cloud"][current_frame].copy()
+                    if self.enable_visibility_clipping:
+                        # Pre-clip: remove points behind camera (helps bbox/mask split)
+                        source_pcd = self._clip_pcd_by_visibility(source_pcd, current_frame, mode='behind')
                     pcd_obj, pcd_robot = self.pcd_divide(source_pcd, [obj_bbox])
                     pcd_obj = self.pcd_translate(pcd_obj, obj_trans_vec)
                     pcd_robot = self.pcd_translate(pcd_robot, trans_sofar)
-                    traj_pcds.append(np.concatenate([pcd_robot, pcd_obj], axis=0))
+                    merged = np.concatenate([pcd_robot, pcd_obj], axis=0)
+                    if self.enable_visibility_clipping:
+                        merged = self._post_clip_and_resample(merged, current_frame)
+                    traj_pcds.append(merged)
 
                     current_frame += 1
                 ############## stage {motion-1} ends #############
@@ -626,6 +1061,8 @@ class DemoGen:
                     
                     pcd_obj_robot = source_demo["point_cloud"][current_frame].copy()
                     pcd_obj_robot = self.pcd_translate(pcd_obj_robot, trans_sofar)
+                    if self.enable_visibility_clipping:
+                        pcd_obj_robot = self._post_clip_and_resample(pcd_obj_robot, current_frame)
                     traj_pcds.append(pcd_obj_robot)
 
                     current_frame += 1
@@ -685,6 +1122,53 @@ class DemoGen:
         base_dir = save_dir.replace('.zarr', '_episodes')
         os.makedirs(base_dir, exist_ok=True)
         cprint(f"Saving each episode to {base_dir}", "green")
+
+        # If we loaded from an HDF5 source, reuse its metadata to match storage layout.
+        source_h5_path = getattr(self, '_source_h5_path', None)
+        source_cache = None
+        if source_h5_path and os.path.exists(source_h5_path):
+            try:
+                with h5py.File(source_h5_path, 'r') as sf:
+                    source_cache = {
+                        'loop_counter': sf['loop_counter'][()] if 'loop_counter' in sf else None,
+                        'loop_times': sf['loop_times'][()] if 'loop_times' in sf else None,
+                        'object_pos': {},
+                        'observation': {},
+                    }
+                    if 'object_pos' in sf:
+                        for k in sf['object_pos'].keys():
+                            source_cache['object_pos'][k] = sf['object_pos'][k][()]
+                    if 'observation' in sf:
+                        for cam in sf['observation'].keys():
+                            cg = sf['observation'][cam]
+                            source_cache['observation'][cam] = {}
+                            for kk in cg.keys():
+                                # keep bytes/rgb as-is
+                                source_cache['observation'][cam][kk] = cg[kk][()]
+            except Exception:
+                source_cache = None
+
+        def _match_length(arr, T, axis0=True):
+            """Match array length along axis0 to T by slicing or padding with last value/zeros."""
+            if arr is None:
+                return None
+            a = np.asarray(arr)
+            if not axis0:
+                return a
+            if a.shape == ():
+                return a
+            if a.shape[0] == T:
+                return a
+            if a.shape[0] > T:
+                return a[:T]
+            # pad
+            pad_len = T - a.shape[0]
+            if a.shape[0] == 0:
+                pad_val = np.zeros(a.shape[1:], dtype=a.dtype)
+            else:
+                pad_val = a[-1]
+            pad = np.repeat(np.expand_dims(pad_val, 0), pad_len, axis=0)
+            return np.concatenate([a, pad], axis=0)
         # determine starting index by scanning existing files (so numbering is continuous)
         import glob
         existing = glob.glob(os.path.join(base_dir, 'episode*.hdf5'))
@@ -723,43 +1207,102 @@ class DemoGen:
                 ja_grp = f.create_group('joint_action')
                 try:
                     ja_grp.create_dataset('vector', data=ep_action, compression='gzip')
+
+                    # Also materialize sub-keys used by RoboTwin collector (slice from vector in order)
+                    # Expected source layout: left_arm(6), left_gripper(1), right_arm(6), right_gripper(1)
+                    layout = getattr(self, '_source_joint_action_layout', None)
+                    if layout is None and ep_action.ndim == 2 and ep_action.shape[1] == 14:
+                        layout = {
+                            'order': ['left_arm', 'left_gripper', 'right_arm', 'right_gripper'],
+                            'dims': {'left_arm': 6, 'left_gripper': 1, 'right_arm': 6, 'right_gripper': 1},
+                        }
+
+                    if layout is not None and ep_action.ndim == 2:
+                        offset = 0
+                        for name in layout['order']:
+                            dim = int(layout['dims'][name])
+                            if dim <= 0:
+                                continue
+                            if offset + dim > ep_action.shape[1]:
+                                # If vector dim mismatches, stop to avoid invalid slicing
+                                break
+                            if dim == 1:
+                                data = ep_action[:, offset]
+                            else:
+                                data = ep_action[:, offset:offset + dim]
+                            ja_grp.create_dataset(name, data=data, compression='gzip')
+                            offset += dim
                 except Exception:
                     # fallback: store as plain dataset under joint_action
                     f.create_dataset('joint_action', data=ep_action, compression='gzip')
 
                 # loop_counter and loop_times
-                loop_counter = np.arange(T, dtype=np.int64)
-                f.create_dataset('loop_counter', data=loop_counter, compression='gzip')
-                f.create_dataset('loop_times', data=np.array(T, dtype=np.int32))
+                if source_cache is not None and source_cache.get('loop_counter') is not None:
+                    lc = _match_length(source_cache['loop_counter'], T)
+                    f.create_dataset('loop_counter', data=lc, compression='gzip')
+                else:
+                    # RoboTwin source uses zeros
+                    f.create_dataset('loop_counter', data=np.zeros((T,), dtype=np.int64), compression='gzip')
+
+                if source_cache is not None and source_cache.get('loop_times') is not None:
+                    f.create_dataset('loop_times', data=np.asarray(source_cache['loop_times']).astype(np.int32))
+                else:
+                    f.create_dataset('loop_times', data=np.array(1, dtype=np.int32))
 
                 # object_pos: placeholder (shape T x 7)
                 obj_grp = f.create_group('object_pos')
-                obj_grp.create_dataset('obj0', data=np.zeros((T, 7), dtype=np.float32), compression='gzip')
+                if source_cache is not None and source_cache.get('object_pos'):
+                    # Copy all object_pos keys from source (e.g., hammer)
+                    for name, val in source_cache['object_pos'].items():
+                        v = _match_length(val, T)
+                        obj_grp.create_dataset(name, data=v, compression='gzip')
+                else:
+                    # Fallback: use cfg mask name for the main object if available
+                    obj_name = None
+                    try:
+                        obj_name = self.mask_names.get('object', None)
+                    except Exception:
+                        obj_name = None
+                    if not obj_name:
+                        obj_name = 'hammer'
+                    obj_grp.create_dataset(obj_name, data=np.zeros((T, 7), dtype=np.float32), compression='gzip')
 
                 # observation group placeholders for head/left/right cameras
                 obs_grp = f.create_group('observation')
                 for cam in ['head_camera', 'left_camera', 'right_camera']:
                     cg = obs_grp.create_group(cam)
-                    # cam2world_gl: (T,4,4)
-                    cg.create_dataset('cam2world_gl', data=np.zeros((T, 4, 4), dtype=np.float32), compression='gzip')
-                    # depth: placeholder (T, H, W) use (240,320) as in source if available
-                    try:
-                        cg.create_dataset('depth', data=np.zeros((T, 240, 320), dtype=np.float64), compression='gzip')
-                    except Exception:
-                        # in case too large, create a tiny placeholder
-                        cg.create_dataset('depth', data=np.zeros((T, 4, 4), dtype=np.float64), compression='gzip')
-                    cg.create_dataset('extrinsic_cv', data=np.zeros((T, 3, 4), dtype=np.float32), compression='gzip')
-                    cg.create_dataset('intrinsic_cv', data=np.zeros((T, 3, 3), dtype=np.float32), compression='gzip')
-                    # rgb: store empty bytes per-frame as placeholder
-                    dt = h5py.string_dtype(encoding='utf-8')
-                    rgb_ds = cg.create_dataset('rgb', shape=(T,), dtype=dt)
-                    rgb_ds[:] = ['' for _ in range(T)]
+                    # Prefer copying camera parameters & frames from source to match structure/dtype
+                    if source_cache is not None and cam in source_cache.get('observation', {}):
+                        src_cam = source_cache['observation'][cam]
+                        for kk in ['cam2world_gl', 'depth', 'extrinsic_cv', 'intrinsic_cv', 'rgb']:
+                            if kk not in src_cam:
+                                continue
+                            v = src_cam[kk]
+                            # rgb is typically 1D bytes array; others are (T, ...)
+                            if np.asarray(v).shape != () and np.asarray(v).ndim >= 1 and kk != 'rgb':
+                                v = _match_length(v, T)
+                            else:
+                                # for rgb, still match length if needed
+                                v = _match_length(v, T)
+                            try:
+                                cg.create_dataset(kk, data=v, compression='gzip')
+                            except Exception:
+                                cg.create_dataset(kk, data=v)
+                    else:
+                        # Fallback placeholders
+                        cg.create_dataset('cam2world_gl', data=np.zeros((T, 4, 4), dtype=np.float32), compression='gzip')
+                        try:
+                            cg.create_dataset('depth', data=np.zeros((T, 240, 320), dtype=np.float64), compression='gzip')
+                        except Exception:
+                            cg.create_dataset('depth', data=np.zeros((T, 4, 4), dtype=np.float64), compression='gzip')
+                        cg.create_dataset('extrinsic_cv', data=np.zeros((T, 3, 4), dtype=np.float32), compression='gzip')
+                        cg.create_dataset('intrinsic_cv', data=np.zeros((T, 3, 3), dtype=np.float32), compression='gzip')
+                        cg.create_dataset('rgb', data=np.zeros((T,), dtype='S1'))
 
                 # pointcloud: name matches source ('pointcloud') and shape (T, N, 6)
                 f.create_dataset('pointcloud', data=ep_point_cloud.astype(np.float32), compression='gzip')
 
-                # episode_ends
-                f.create_dataset('episode_ends', data=ep_episode_ends, compression='gzip')
+                # NOTE: do NOT store 'episode_ends' here to match RoboTwin HDF5 layout
 
             cprint(f'Saved: {ep_path}', 'cyan')
 
