@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${SCRIPT_DIR}/common.sh"
 
-step "脚本说明：运行 DemoGen（Hydra 配置），基于已就绪的 mask 生成合成数据"
+step "生成合成数据"
 
 usage() {
   cat >&2 <<'EOF'
@@ -75,11 +75,25 @@ if ! bash "${SCRIPT_DIR}/wait_mask.sh" --demogen_task "${DEMOGEN_TASK}" --mask_i
   die "Masks not ready yet. Put mask JPGs first."
 fi
 
-log "开始运行 DemoGen..."
-detail "  demogen_task：" "${DEMOGEN_TASK}"
-detail "  source_h5：" "${SOURCE_H5}"
-detail "  mask_idx：" "${MASK_IDX}"
-detail "  data_root：" "${DEMOGEN_DATA_ROOT}"
+log "开始生成"
+detail "任务" "${DEMOGEN_TASK}"
+detail "源数据" "${SOURCE_H5}"
+detail "mask" "${MASK_IDX}"
+detail "输出根目录" "${DEMOGEN_DATA_ROOT}"
+detail "环境" "${CONDA_DEFAULT_ENV:-N/A}"
+detail "优先 joint_action" "${DEMOGEN_PREFER_JOINT_ACTION:-<默认: True>}" "(可设 DEMOGEN_PREFER_JOINT_ACTION=0/1)"
+
+EXEC_MODE="conda-run"
+if [[ "${DEMOGEN_NO_CONDA_RUN:-}" == "1" || "${DEMOGEN_NO_CONDA_RUN:-}" == "True" || "${DEMOGEN_NO_CONDA_RUN:-}" == "true" ]]; then
+  EXEC_MODE="current-env"
+fi
+detail "执行模式" "${EXEC_MODE}" "(DEMOGEN_NO_CONDA_RUN=1 使用当前环境)"
+detail "目标环境" "${DEMOGEN_CONDA_ENV:-<none>}" "(仅 conda-run 时生效)"
+
+# Quiet mode: skip python path dump
+if [[ "${DEMOGEN_QUIET:-}" != "1" && "${DEMOGEN_QUIET:-}" != "true" && "${DEMOGEN_QUIET:-}" != "True" ]]; then
+  run_in_demogen_env python -c "import sys; print('[INFO] Python:', sys.executable)"
+fi
 
 cd "${DEMOGEN_PY_ROOT}"
 
@@ -88,6 +102,12 @@ OVERRIDES=(
   "source_path=${SOURCE_H5}"
   "+mask_demo_ids=[${MASK_IDX}]"
 )
+
+# Optional overrides via env (keeps CLI short; avoids editing yaml)
+# - DEMOGEN_JOINT_ACTION_BACKEND: none|ik
+if [[ -n "${DEMOGEN_JOINT_ACTION_BACKEND:-}" ]]; then
+  OVERRIDES+=("joint_action_synth_backend=${DEMOGEN_JOINT_ACTION_BACKEND}")
+fi
 
 if [[ -n "${OVR_RANGE}" ]]; then OVERRIDES+=("generation.range_name=${OVR_RANGE}"); fi
 if [[ -n "${OVR_MODE}" ]]; then OVERRIDES+=("generation.mode=${OVR_MODE}"); fi

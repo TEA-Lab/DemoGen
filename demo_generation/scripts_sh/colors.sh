@@ -73,3 +73,11 @@ ok() {
   msg="$(_color_msg_keep_paths "${_C_GREEN}" "$@")"
   echo "${_C_GREEN}[OK]${_C_RESET} ${_C_GREEN}${msg}${_C_RESET}" >&2
 }
+
+# Quiet mode: suppress non-critical logs
+if [[ "${DEMOGEN_QUIET:-}" == "1" || "${DEMOGEN_QUIET:-}" == "true" || "${DEMOGEN_QUIET:-}" == "True" ]]; then
+  step() { :; }
+  detail() { :; }
+  info() { :; }
+  ok() { :; }
+fi

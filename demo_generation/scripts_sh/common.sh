@@ -13,6 +13,7 @@ DEMOGEN_DATA_ROOT_DEFAULT="${DEMOGEN_REPO_ROOT}/data"
 # Defaults (override via env)
 DEMOGEN_CONDA_ENV="${DEMOGEN_CONDA_ENV:-demogen}"
 DEMOGEN_DATA_ROOT="${DEMOGEN_DATA_ROOT:-${DEMOGEN_DATA_ROOT_DEFAULT}}"
+DEMOGEN_NO_CONDA_RUN="${DEMOGEN_NO_CONDA_RUN:-}"
 
 # Try to locate RoboTwin as sibling repo by default
 if [[ -z "${ROBOTWIN_ROOT:-}" ]]; then
@@ -36,11 +37,25 @@ need_cmd() {
 
 # Run a command inside the DemoGen conda env when possible.
 run_in_demogen_env() {
-  if command -v conda >/dev/null 2>&1; then
-    conda run -n "${DEMOGEN_CONDA_ENV}" --no-capture-output "$@"
-  else
+  # 1) Force using current shell environment
+  if [[ "${DEMOGEN_NO_CONDA_RUN}" == "1" || "${DEMOGEN_NO_CONDA_RUN}" == "True" || "${DEMOGEN_NO_CONDA_RUN}" == "true" ]]; then
     "$@"
+    return
   fi
+
+  # 2) If already inside the requested env, don't wrap with conda run.
+  if [[ -n "${CONDA_DEFAULT_ENV:-}" ]] && [[ -n "${DEMOGEN_CONDA_ENV}" ]] && [[ "${CONDA_DEFAULT_ENV}" == "${DEMOGEN_CONDA_ENV}" ]]; then
+    "$@"
+    return
+  fi
+
+  # 3) Otherwise, try conda run.
+  if command -v conda >/dev/null 2>&1 && [[ -n "${DEMOGEN_CONDA_ENV}" ]]; then
+    conda run -n "${DEMOGEN_CONDA_ENV}" --no-capture-output "$@"
+    return
+  fi
+
+  "$@"
 }
 
 # Resolve source hdf5 path.

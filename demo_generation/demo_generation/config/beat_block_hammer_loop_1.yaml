@@ -1,32 +1,18 @@
-_target_: demo_generation.demogen.DemoGen
-
-data_root: data
+defaults:
+  - _base_arx_x5
 
 source_name: beat_block_hammer_loop_1
-# 可选：直接指定源数据路径（.h5/.hdf5 或 .zarr），用于找不到 data_root/datasets/source/<source_name>.zarr 时
-source_path: null
+
+# 直接指定源数据路径（.h5/.hdf5 或 .zarr）
+# 这里固定用单条源 episode 来生成“廉价验证数据”，避免 n_source_episodes * n_gen_per_source 过大。
+source_path: /home/liaohaoran/code/RoboTwin/data/beat_block_hammer_loop/loop1-8-all/data/episode0.hdf5
 task_n_object: 2  # 根据任务实际设置,这里是一个锤子和一个积木块
 
-# 点云采样策略：为对齐 RoboTwin 部署端 Camera.get_pcd
-# - fps: Farthest Point Sampling（推荐，最贴近 RoboTwin）
-# - random: 随机重采样（仅作为fallback/调试）
-pcd_sampling: fps
-pcd_fps_use_cuda: false
-pcd_fps_random_start: true
-
-# RoboTwin Camera.get_pcd 默认 bbox（pcd_crop=true 时生效）
-pcd_crop: true
-pcd_crop_bbox: [[-0.6, -0.35, 0.7401], [0.6, 0.35, 2.0]]
-
-use_linear_interpolation: false
-interpolate_step_size: 0.01
-
-use_manual_parsing_frames: true
 parsing_frames:
   motion-1: 0
   skill-1: 8
-  motion-2: 33
-  skill-2: 37
+  motion-2: 29
+  skill-2: 38
 
 mask_names:
   object: hammer
@@ -37,14 +23,14 @@ trans_range:
     object: [[0, 0, 0], [0, 0, 0]]
     target: [[0, 0, 0], [0, 0, 0]]
   test:
-    object: [[-0.01, 0, 0], [0.01, 0.01, 0]]
-    target: [[-0.10, -0.10, 0], [0.25, 0.15, 0]]
+    object: [[-0, -0, 0], [0, 0, 0]]
+    target: [[-0.1, -0.2, 0], [0.08, 0.1, 0]]
    
 
 generation:
   range_name: test
-  n_gen_per_source: 5
-  render_video: True
+  n_gen_per_source: 1
+  render_video: False
   mode: random
 
 # range_name 除了设置为 src，还可以设置为你自定义的标签，比如：

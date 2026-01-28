@@ -14,7 +14,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=colors.sh
 source "${SCRIPT_DIR}/colors.sh"
 
-step "脚本说明：DemoGen 一键入口（按 stage 执行 extract / wait_mask / gen / all）"
+step "DemoGen 启动"
 
 usage() {
   cat >&2 <<'EOF'

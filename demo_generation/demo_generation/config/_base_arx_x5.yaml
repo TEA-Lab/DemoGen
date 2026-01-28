@@ -1,0 +1,82 @@
+_target_: demo_generation.demogen.DemoGen
+
+# 关闭隐式 fallback（强制显式配置关键参数）
+strict_config: true
+
+# 生成同名 episodes 输出时，覆盖已有目录而不是递增编号
+overwrite_episodes: true
+
+# 指向仓库根目录下的 DemoGen/data（其中包含 sam_mask 与 datasets 目录）
+data_root: /home/liaohaoran/code/DemoGen/data
+
+# ARX-X5 IK config (RoboTwin)
+embodiment: [ARX-X5, ARX-X5, 0.6]
+
+# 单臂任务：明确主运动臂（endpose 的 right: [7:14]）
+active_arm: right
+
+# 关键：让合成数据的 joint_action/vector 也随 endpose 变化（DP3 训练监督用的是 vector）
+synth_joint_action_from_endpose: true
+
+# action/state 语义控制：
+# - action_source: ee | joint | auto
+# - state_source: ee | joint | auto
+# - action_repr: delta | absolute (仅当 action_source=ee)
+# 本任务采用 RoboTwin joint_action 作为 action；state 保持 endpose 以便 DemoGen 解析与变换。
+action_source: joint
+state_source: ee
+action_repr: absolute
+
+# joint_action 合成后端：none | ik
+joint_action_synth_backend: ik
+
+# IK 配置（ARX-X5）
+ik_urdf_path: /home/liaohaoran/code/RoboTwin/assets/embodiments/ARX-X5/X5A.urdf
+ik_end_link_name: link6
+ik_revolute_joint_names:
+  - joint1
+  - joint2
+  - joint3
+  - joint4
+  - joint5
+  - joint6
+ik_arm_dof: 6
+ik_is_endpose: true
+ik_gripper_offset: 0.12
+ik_global_trans_matrix_left: [[1, 0, 0], [0, -1, 0], [0, 0, -1]]
+ik_global_trans_matrix_right: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+ik_gripper_bias_left: 0.12
+ik_gripper_bias_right: 0.12
+# 机器人基座在世界坐标系下的位姿 [x, y, z, qw, qx, qy, qz]
+# 参考 RoboTwin: ARX-X5/config.yml -> robot_pose [0, -0.35, 0.784, 0.707, 0, 0, 0.707]
+# + embodiment: [ARX-X5, ARX-X5, 0.6] -> arms_dis = 0.6
+# Right Base: x += 0.3 => [0.3, -0.35, 0.784]
+# Left Base: x -= 0.3 => [-0.3, -0.35, 0.784]
+ik_robot_pose_left: [-0.3, -0.35, 0.784, 0.707, 0, 0, 0.707]
+ik_robot_pose_right: [0.3, -0.35, 0.784, 0.707, 0, 0, 0.707]
+
+# 点云采样策略：为对齐 RoboTwin 部署端 Camera.get_pcd
+pcd_sampling: fps
+pcd_fps_use_cuda: false
+pcd_fps_random_start: true
+
+# RoboTwin Camera.get_pcd 默认 bbox（pcd_crop=true 时生效）
+pcd_crop: true
+pcd_crop_bbox: [[-0.6, -0.35, 0.7401], [0.6, 0.35, 2.0]]
+
+use_linear_interpolation: true
+interpolate_step_size: 0.01
+
+use_manual_parsing_frames: true
+
+# SAM mask 对应的相机（明确：head_camera）
+mask_camera: head_camera
+
+# 仅在“用 mask 过滤点云”时向外扩若干像素，不修改原始 mask 文件。
+mask_dilate_px: 3
+
+# 单臂任务但左臂可见：按 x_split 将左臂点云保持静止
+arm_split_enabled: true
+arm_split_axis: x
+arm_split_value: -0.2
+arm_split_left_is_less: true

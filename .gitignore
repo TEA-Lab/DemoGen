@@ -56,6 +56,18 @@ MANIFEST
 *.png
 *.jpg
 
+# videos / animations
+*.mp4
+*.gif
+*.avi
+
+# visualization outputs
+demo_generation/**/visualizations/**
+demo_generation/endpose_comparison.*
+demo_generation/episode*_pointcloud*.mp4
+endpose_comparison.*
+test_point*.mp4
+
 # Installer logs
 pip-log.txt
 pip-delete-this-directory.txt

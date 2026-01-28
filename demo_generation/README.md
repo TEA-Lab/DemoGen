@@ -81,6 +81,51 @@ bash scripts_sh/demogen.sh beat_block_hammer_loop_1 beat_block_hammer_loop loop1
 
 ---
 
+## ✅ 严格验证：只生成 5 条，并用 IK 重建 joint_action/vector（推荐默认做法）
+
+目标：验证生成的 `joint_action/vector` **会随增强后的 endpose 变化**（而不是沿用源数据导致监督不变）。
+
+你给的源数据：
+- `/home/liaohaoran/code/RoboTwin/data/beat_block_hammer_loop/loop1-8-all/data/episode0.hdf5`
+
+### Step 1：确保 mask 就绪（与原流程一致）
+
+如果 mask 已经放好了，可以直接跳到 Step 2。
+
+### Step 2：确认 IK 后端（默认即为 IK）
+
+`beat_block_hammer_loop_1.yaml` 已设置：
+
+```yaml
+joint_action_synth_backend: ik
+```
+
+无需额外环境变量即可使用 IK 后端。
+
+### Step 3：生成 5 条（CPU 即可）
+
+```bash
+cd /home/liaohaoran/code/DemoGen/demo_generation
+bash scripts_sh/demogen.sh beat_block_hammer_loop_1 /home/liaohaoran/code/RoboTwin/data/beat_block_hammer_loop/loop1-8-all/data/episode0.hdf5 0 gen test random 5 False
+```
+
+### Step 4：CPU-only 快速验收（不触发 GPU）
+
+生成后会出现一个 `*_episodes/` 目录，里面是 `episode*.hdf5`。用下面脚本检查前 5 条：
+
+```bash
+cd /home/liaohaoran/code/DemoGen/demo_generation
+python tools/check_generated_joint_action.py --episodes_dir \
+   /home/liaohaoran/code/DemoGen/data/datasets/generated/*_5_episodes \
+   --max 5
+```
+
+验收点：
+- 每个 `episode*.hdf5` 里都存在 `/joint_action/vector`，且 `vec_per_dim_std_gt_1e-6` 不是 0。
+- **注意**：HDF5 不再写 `demogen_*` attrs，因此脚本不会显示 backend 字段。
+
+---
+
 ## 2) 一键跑：all（extract → wait_mask → gen）
 
 当你确定 mask 已经准备好，或者你想让它自动等：
@@ -141,6 +186,49 @@ export ROBOTWIN_ROOT=/home/liaohaoran/code/RoboTwin
 
 # 关闭彩色输出（也可用 NO_COLOR=1）
 export NO_COLOR=1
+```
+
+---
+
+## 7) action 语义（重要）
+
+当前 DemoGen 行为：
+- `state` 固定为 `endpose`
+- `action` 仅用于内部生成过程（**不再写入输出 HDF5**）
+- `joint_action/vector` 仅在 `synth_joint_action_from_endpose: true` 且 `joint_action_synth_backend: ik` 时由 IK 合成
+- **不再复用源 `joint_action`**
+
+**注意（当前主要风险点）**：
+- 训练语义一致性的核心风险在 **IK 合成的 `joint_action/vector` 是否与 RoboTwin 真值一致**。
+- 该问题的主要成因通常是 **IK 参数/坐标系不匹配**。需要重点核对的参数包括：
+   - **URDF / 链路选择**：`ik_urdf_path`、`ik_end_link_name`、`ik_base_elements`、`ik_revolute_joint_names`、`ik_arm_dof`
+   - **坐标系逆变换**：`ik_global_trans_matrix_left/right`、`ik_delta_matrix_left/right`、`ik_gripper_bias_left/right`、`ik_is_endpose`、`ik_gripper_offset`
+   - **求解与约束策略**：`ik_use_orientation`、`ik_unwrap`、`ik_clip_to_limits`
+   - **可控侧选择**：`active_arm` 与 `_ee_xyz_start` 推断
+
+---
+
+## 9) 严格对齐输出（默认开启）
+
+为保证与 RoboTwin 源数据格式一致，DemoGen 输出 HDF5 进行了以下调整：
+- **不再写顶层 `/action`**
+- **不再写 `demogen_*` attrs**
+- **关键字段 dtype 对齐源数据**（`endpose`/`joint_action/*`/`pointcloud`）
+
+对应配置项（默认开启，无需显式设置）：
+```yaml
+strict_output_match_source: true
+```
+
+---
+
+## 8) 调试小样本（推荐）
+
+在开始大规模生成前，先跑 1–5 条并验证 joint_action/vector 是否随时间变化：
+
+```bash
+cd /home/liaohaoran/code/DemoGen/demo_generation
+python tools/check_generated_joint_action.py --episodes_dir /abs/episodes --max 5
 ```
 
 ---

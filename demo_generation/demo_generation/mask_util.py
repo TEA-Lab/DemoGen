@@ -147,18 +147,34 @@ def trans_pcd(points):
     
     return points
 
-def restore_and_filter_pcd(pcd_robot, mask, intrinsic_matrix=intrinsic_matrix, image_size=image_size):
-    # 只筛选首帧，其余帧直接返回原始点云
-    if hasattr(restore_and_filter_pcd, 'frame_idx'):
-        restore_and_filter_pcd.frame_idx += 1
-    else:
-        restore_and_filter_pcd.frame_idx = 0
+def restore_and_filter_pcd(
+    pcd_robot,
+    mask,
+    intrinsic_matrix=intrinsic_matrix,
+    image_size=image_size,
+    *,
+    frame_idx: int | None = None,
+    only_first_frame: bool = False,
+):
+    """Restore + project + filter points by 2D mask.
 
-    if restore_and_filter_pcd.frame_idx == 0:
-        pcd_cam = restore_original_pcd(pcd_robot)
-        filtered_points = filter_points_by_mask(pcd_cam, mask, intrinsic_matrix, image_size)
-        filtered_points = trans_pcd(filtered_points)
-        return filtered_points
-    else:
-        # 非首帧直接返回原始点云（可根据实际需求调整）
+    IMPORTANT:
+      - 之前的实现用一个函数级全局计数器“只筛选首帧”，会导致同一帧里
+        第一次(对象)筛选后，第二次(目标)直接返回原始点云，进而把 bbox 变成全场。
+      - 这里改为 *默认每次调用都筛选*，并允许显式用 frame_idx/only_first_frame 控制。
+
+    Args:
+        pcd_robot: (N,6) world/robot-frame point cloud (xyz+rgb)
+        mask: HxW bool/uint8 mask
+        intrinsic_matrix: 3x3
+        image_size: (W,H) used for valid range checks
+        frame_idx: optional frame index (used only when only_first_frame=True)
+        only_first_frame: if True and frame_idx!=0, returns original pcd_robot
+    """
+    if only_first_frame and frame_idx is not None and int(frame_idx) != 0:
         return pcd_robot
+
+    pcd_cam = restore_original_pcd(pcd_robot)
+    filtered_points = filter_points_by_mask(pcd_cam, mask, intrinsic_matrix, image_size)
+    filtered_points = trans_pcd(filtered_points)
+    return filtered_points
