@@ -2,6 +2,8 @@ data/ckpts/*
 !data/ckpts/.gitkeep
 data/datasets/generated/*
 !data/datasets/generated/.gitkeep
+data/datasets/source/*
+!data/datasets/source/.gitkeep
 data/videos/*
 !data/videos/.gitkeep
 
@@ -10,11 +12,10 @@ data/sam_mask/**
 !data/sam_mask/get_mask.py
 !data/sam_mask/.gitkeep
 
-demo_generation/outputs/*
+outputs/*
 
 # DemoGen 本地调试产物
-demo_generation/pcd_restore_debug*.npy
-demo_generation/**/*.bak*
+pcd_restore_debug*.npy
 *.bak
 *.bak.*
 
@@ -62,9 +63,8 @@ MANIFEST
 *.avi
 
 # visualization outputs
-demo_generation/**/visualizations/**
-demo_generation/endpose_comparison.*
-demo_generation/episode*_pointcloud*.mp4
+data/**/visualizations/**
+episode*_pointcloud*.mp4
 endpose_comparison.*
 test_point*.mp4
 
