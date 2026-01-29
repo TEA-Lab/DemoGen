@@ -20,6 +20,10 @@
 ```
 
 ## 关键结论速记（跨系统集成点）
+### 2026-01-30 更新（可视化/链路统一）
+- DemoGen 端全链路统一为 `end_pose`（生成/写盘/IK/可视化均不再使用 state/action）
+- `compare_endpose.py` 增强：重合点紫色、时间分层、新点覆盖旧点、旧点渐隐（最小不透明度>0）
+- `auto_visualize_dataset.py` 已同步上述 endpose 渲染逻辑，并降低播放速度（FPS=6）
 
 ### 1. endpose→joint_action映射（RoboTwin + DemoGen）
 

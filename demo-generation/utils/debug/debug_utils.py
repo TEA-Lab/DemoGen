@@ -37,8 +37,8 @@ def examine_episode(ctx, episode, aug_setting, episode_id, obj_trans, tar_trans)
 
     pcds = []
     for i in range(0, 200, 1):
-        cprint(f"action {i}: {vfunc(episode['action'][i])}", "blue")
-        cprint(f"state {i}: {vfunc(episode['state'][i][ee_sl])}", "blue")
+        cprint(f"end_pose {i}: {vfunc(episode['end_pose'][i])}", "blue")
+        cprint(f"end_pose xyz {i}: {vfunc(episode['end_pose'][i][ee_sl])}", "blue")
         pcd = episode["point_cloud"][i]
         pcds.append(pcd)
         if vis is not None:
@@ -52,7 +52,7 @@ def examine_episode(ctx, episode, aug_setting, episode_id, obj_trans, tar_trans)
 
 def examine_actions(ctx, demo_trajectory):
     vfunc = np.vectorize("{:.2e}".format)
-    actions = demo_trajectory["action"][:30]
+    actions = demo_trajectory["end_pose"][:30]
     ee_actions = actions[:, :3]
     intensity = np.linalg.norm(ee_actions, axis=1)
     print(f"ee_actions: {vfunc(ee_actions)}")

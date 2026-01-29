@@ -33,7 +33,7 @@ from demogen import DemoGen
 import cv2
 import imageio
 
-def render_video(frames, cam_list, output_path, fps=10, point_size=5):
+def render_video(frames, cam_list, output_path, fps=6, point_size=5, fade_window=25, min_alpha=0.35):
     """
     Local rendering function to avoid depending on DemoGen internals for customization.
     Renders point clouds to video using OpenCV.
@@ -71,6 +71,9 @@ def render_video(frames, cam_list, output_path, fps=10, point_size=5):
         if pcd.shape[0] > 0:
             xyz = pcd[:, :3]
             rgb = pcd[:, 3:6]
+            time_idx = None
+            if pcd.shape[1] >= 7:
+                time_idx = pcd[:, 6]
             
             # Homogeneous coordinates
             ones = np.ones((xyz.shape[0], 1))
@@ -98,14 +101,33 @@ def render_video(frames, cam_list, output_path, fps=10, point_size=5):
                 u = u.astype(int)
                 v = v.astype(int)
                 
-                # Sort by depth (far to near) for correct painter's algorithm
-                order = np.argsort(z_valid)[::-1]
+                if time_idx is not None:
+                    time_valid = time_idx[valid]
+                    # Sort by time (old -> new), and within same time by depth (far -> near)
+                    order = np.lexsort((-z_valid, time_valid))
+                else:
+                    # Sort by depth (far -> near) if no time layering info
+                    order = np.argsort(z_valid)[::-1]
+
                 u_sorted = u[order]
                 v_sorted = v[order]
                 rgb_sorted = rgb_valid[order]
+                if time_idx is not None:
+                    time_sorted = time_valid[order]
+                else:
+                    time_sorted = None
                 
                 # Draw points
-                for pt_u, pt_v, c in zip(u_sorted, v_sorted, rgb_sorted):
+                for idx_draw, (pt_u, pt_v, c) in enumerate(zip(u_sorted, v_sorted, rgb_sorted)):
+                    if time_sorted is not None:
+                        age = int(i) - int(time_sorted[idx_draw])
+                        if age <= fade_window:
+                            alpha = max(min_alpha, 1.0 - (age / max(float(fade_window), 1.0)))
+                        else:
+                            alpha = min_alpha
+                        # Blend with white background for fading
+                        c = alpha * c + (1.0 - alpha) * 255.0
+
                     # Color conversion RGB -> BGR for OpenCV
                     color_bgr = (int(c[2]), int(c[1]), int(c[0]))
                     cv2.circle(img, (pt_u, pt_v), point_size, color_bgr, -1)
@@ -124,8 +146,9 @@ def render_video(frames, cam_list, output_path, fps=10, point_size=5):
         
         # Draw Legend
         legend_y_start = text_y + 25
-        cv2.putText(img, "Source (Blue)", (text_x, legend_y_start), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 0), 1, cv2.LINE_AA)
+        cv2.putText(img, "Source (Blue)", (text_x, legend_y_start), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230, 120, 70), 1, cv2.LINE_AA)
         cv2.putText(img, "Synth (Red)", (text_x, legend_y_start + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1, cv2.LINE_AA)
+        cv2.putText(img, "Overlap (Purple)", (text_x, legend_y_start + 40), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (140, 0, 90), 1, cv2.LINE_AA)
 
         if i == 0:
             print(f"DEBUG: Font Scale={font_scale}, Thickness={thickness}, Pos=({text_x}, {text_y})")
@@ -179,7 +202,7 @@ def load_camera_params(hdf5_path, cam_name='head_camera'):
             W, H = 320, 240  # fallback
     return K_all, E_all, W, H
 
-def main(source_hdf5, synth_hdf5, output_video='endpose_comparison.mp4', cam_name='head_camera'):
+def main(source_hdf5, synth_hdf5, output_video='endpose_comparison.mp4', cam_name='head_camera', overlap_l2_thresh=0.001, fade_window=25, min_alpha=0.35):
     # 加载数据
     source_endpose = load_endpose_from_hdf5(source_hdf5)
     synth_endpose = load_endpose_from_hdf5(synth_hdf5)
@@ -193,6 +216,8 @@ def main(source_hdf5, synth_hdf5, output_video='endpose_comparison.mp4', cam_nam
     mean_diff = np.mean(diff, axis=0)
     print(f"Endpose 最大位置差异: X={max_diff[0]:.6f}, Y={max_diff[1]:.6f}, Z={max_diff[2]:.6f}")
     print(f"Endpose 平均位置差异: X={mean_diff[0]:.6f}, Y={mean_diff[1]:.6f}, Z={mean_diff[2]:.6f}")
+    print(f"Overlap L2 阈值: {overlap_l2_thresh}")
+    print(f"Fade window: {fade_window}, min_alpha: {min_alpha}")
 
     # 加载相机参数
     K_all, E_all, W, H = load_camera_params(source_hdf5, cam_name)
@@ -201,20 +226,35 @@ def main(source_hdf5, synth_hdf5, output_video='endpose_comparison.mp4', cam_nam
     frames = []
     cam_list = []
     for frame_idx in range(num_frames):
-        # 源轨迹点：蓝色
+        # 源/合成轨迹点
         source_points = source_endpose[:frame_idx+1]
-        source_colors = np.tile([0, 0, 255], (len(source_points), 1))  # RGB
-
-        # 合成轨迹点：红色
         synth_points = synth_endpose[:frame_idx+1]
-        synth_colors = np.tile([255, 0, 0], (len(synth_points), 1))
+        time_idx = np.arange(frame_idx + 1)
+
+        # 对齐并判断重合（L2 小于阈值）
+        dists = np.linalg.norm(source_points - synth_points, axis=1)
+        overlap_mask = dists < overlap_l2_thresh
+
+        # 重合点：紫色（仅显示一次）
+        overlap_points = source_points[overlap_mask]
+        overlap_time = time_idx[overlap_mask]
+        overlap_colors = np.tile([90, 0, 140], (len(overlap_points), 1))  # RGB: deep purple
+
+        # 非重合点：保留原本蓝/红
+        source_points = source_points[~overlap_mask]
+        synth_points = synth_points[~overlap_mask]
+        source_time = time_idx[~overlap_mask]
+        synth_time = time_idx[~overlap_mask]
+        source_colors = np.tile([70, 120, 230], (len(source_points), 1))  # RGB: medium blue
+        synth_colors = np.tile([255, 0, 0], (len(synth_points), 1))    # RGB: red
 
         # 合并点云
-        points = np.vstack([source_points, synth_points])
-        colors = np.vstack([source_colors, synth_colors])
+        points = np.vstack([source_points, synth_points, overlap_points])
+        colors = np.vstack([source_colors, synth_colors, overlap_colors])
+        times = np.concatenate([source_time, synth_time, overlap_time], axis=0)
 
-        # 添加颜色到点云 (N, 6)
-        pcd = np.hstack([points, colors.astype(np.float32)])
+        # 添加颜色与时间到点云 (N, 7)
+        pcd = np.hstack([points, colors.astype(np.float32), times.reshape(-1, 1).astype(np.float32)])
 
         frames.append(pcd)
 
@@ -233,11 +273,11 @@ def main(source_hdf5, synth_hdf5, output_video='endpose_comparison.mp4', cam_nam
     # 使用本地自定义渲染渲染 render_video
     output_video = os.path.join(os.getcwd(), output_video)
     # DemoGen.point_cloud_to_video(np.array(frames), output_video, fps=10, camera_params=cam_list, background_color=(255, 255, 255), point_size=5)
-    render_video(frames, cam_list, output_video, fps=10, point_size=5)
+    render_video(frames, cam_list, output_video, fps=6, point_size=5, fade_window=fade_window, min_alpha=min_alpha)
     print(f"视频保存到: {output_video}")
 
 if __name__ == "__main__":
     
-    synth_path = "/home/liaohaoran/code/DemoGen/data/datasets/generated/beat_block_hammer_loop_1_test_1_episodes/episode5.hdf5"
+    synth_path = "/home/liaohaoran/code/DemoGen/data/datasets/generated/beat_block_hammer_loop_1_train_20_episodes/episode0.hdf5"
     source_path = "/home/liaohaoran/code/RoboTwin/data/beat_block_hammer_loop/loop1-8-all/data/episode0.hdf5"
     main(source_path, synth_path)

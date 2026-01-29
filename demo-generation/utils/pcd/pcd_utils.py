@@ -245,8 +245,7 @@ def translate_all_frames(
     arm_split_value: float = -0.05,
     arm_split_left_is_less: bool = True,
 ) -> dict:
-    source_states = source_demo["state"]
-    source_actions = source_demo["action"]
+    source_states = source_demo["end_pose"]
     source_pcds = source_demo["point_cloud"]
     states = source_states[start_frame:].copy()
     s0 = int(state_xyz_start or 0)
@@ -254,7 +253,6 @@ def translate_all_frames(
         states[:, s0:s0+3] += trans_vec
     else:
         states[:, :3] += trans_vec
-    actions = source_actions[start_frame:]
     pcds = source_pcds[start_frame:].copy()
     if not arm_split_enabled:
         pcds[:, :, :3] += trans_vec
@@ -279,10 +277,9 @@ def translate_all_frames(
                 movable[:, :3] += trans_vec
             out.append(np.concatenate([left_static, movable], axis=0))
         pcds = np.stack(out, axis=0)
-    assert states.shape[0] == actions.shape[0] == pcds.shape[0] == source_states.shape[0] - start_frame
+    assert states.shape[0] == pcds.shape[0] == source_states.shape[0] - start_frame
     return {
-        "state": states,
-        "action": actions,
+        "end_pose": states,
         "point_cloud": pcds,
     }
 

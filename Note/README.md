@@ -87,5 +87,10 @@ python scripts/visualize/auto_visualize_dataset.py
 python scripts/visualize/plot_l2_per_episode.py
 ```
 
+## 更新记录（2026-01-30）
+- DemoGen 端全链路统一 `end_pose`，不再使用 state/action
+- endpose 可视化支持重合点紫色、时间分层、新点覆盖旧点、旧点渐隐（最小不透明度>0）
+- `auto_visualize_dataset.py` 已同步上述渲染逻辑（FPS=6）
+
 更多参数说明见：`scripts_sh/README.md`
 

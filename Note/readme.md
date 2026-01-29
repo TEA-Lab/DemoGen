@@ -6,6 +6,9 @@
 
 > 备注：脚本输出已做中文化、无时间戳、并对提示信息做了分层配色（路径默认不着色）。
 
+**更新记录**
+- 2026-01-30：DemoGen 全链路改为 `end_pose` 单一语义；可视化与输出对齐；`action/state` 不再作为输出字段使用。
+
 ---
 
 ## 0. 前置要求
@@ -209,8 +212,7 @@ export NO_COLOR=1
 ## 7) action 语义（重要）
 
 当前 DemoGen 行为：
-- `state` 固定为 `endpose`
-- `action` 仅用于内部生成过程（**不再写入输出 HDF5**）
+- 全流程只使用 `end_pose` 语义（`state/action` 不再作为输出字段）
 - `joint_action/vector` 仅在 `synth_joint_action_from_endpose: true` 且 `joint_action_synth_backend: ik` 时由 IK 合成
 - **不再复用源 `joint_action`**
 

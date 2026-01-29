@@ -28,7 +28,7 @@ def one_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
         if ctx.use_manual_parsing_frames:
             skill_1_frame = ctx.parsing_frames["skill-1"]
         else:
-            ee_poses = source_demo["state"][:, ee_sl]
+            ee_poses = source_demo["end_pose"][:, ee_sl]
             skill_1_frame = ctx.parse_frames_one_stage(pcds, i, ee_poses)
         print(f"技能1: {skill_1_frame}")
 
@@ -39,16 +39,15 @@ def one_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
             ############## 开始生成一个 episode ##############
             current_frame = 0
 
-            traj_states = []
-            traj_actions = []
+            traj_end_poses = []
             traj_pcds = []
             trans_sofar = np.zeros(3)
 
             ############# 阶段 {motion-1} 开始 #############
             trans_togo = obj_trans_vec.copy()
             source_demo = ctx.replay_buffer.get_episode(i)
-            start_pos = source_demo["state"][0][ee_sl] - source_demo["action"][0][ee_sl] # 初始位姿
-            end_pos = source_demo["state"][skill_1_frame-1][ee_sl] + trans_togo
+            start_pos = source_demo["end_pose"][0][ee_sl].copy()
+            end_pos = source_demo["end_pose"][skill_1_frame-1][ee_sl].copy() + trans_togo
 
             if ctx.use_linear_interpolation:
                 step_action = (end_pos - start_pos) / skill_1_frame
@@ -77,17 +76,16 @@ def one_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
                 if not ctx.use_linear_interpolation:
                     step_action = step_actions[j]
 
-                source_action = source_demo["action"][current_frame]
-                new_action = source_action.copy()
-                new_action[ee_sl] = step_action
-                traj_actions.append(new_action)
-                trans_this_frame = step_action - source_action[ee_sl]
-                trans_sofar[:2] += trans_this_frame[:2] # for x y only
+                if ctx.use_linear_interpolation:
+                    ratio = (j + 1) / skill_1_frame
+                    new_end_pose_xyz = start_pos + (end_pos - start_pos) * ratio
+                else:
+                    new_end_pose_xyz = start_pos + np.sum(step_actions[: j + 1], axis=0)
+                full_end_pose = source_demo["end_pose"][current_frame].copy()
+                full_end_pose[ee_sl] = new_end_pose_xyz
+                traj_end_poses.append(full_end_pose)
 
-                # "state" 和 "point_cloud" 应考虑累积平移
-                state = source_demo["state"][current_frame].copy()
-                state[ee_sl] += trans_sofar
-                traj_states.append(state)
+                trans_sofar = new_end_pose_xyz - source_demo["end_pose"][current_frame][ee_sl]
 
                 source_pcd = source_demo["point_cloud"][current_frame].copy()
                 if ctx.enable_visibility_clipping:
@@ -104,16 +102,13 @@ def one_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
 
                 current_frame += 1
             ############## 阶段 {motion-1} 结束 #############
-            num_frames = source_demo["state"].shape[0]
+            num_frames = source_demo["end_pose"].shape[0]
             ############# 阶段 {skill-1} 开始 #############
             while current_frame < num_frames:
-                action = source_demo["action"][current_frame].copy()
-                traj_actions.append(action)
-
-                # "state" 和 "point_cloud" 应考虑累积平移
-                state = source_demo["state"][current_frame].copy()
-                state[ee_sl] += trans_sofar
-                traj_states.append(state)
+                new_end_pose_xyz = source_demo["end_pose"][current_frame][ee_sl].copy() + trans_sofar
+                full_end_pose = source_demo["end_pose"][current_frame].copy()
+                full_end_pose[ee_sl] = new_end_pose_xyz
+                traj_end_poses.append(full_end_pose)
 
                 pcd_obj_robot = source_demo["point_cloud"][current_frame].copy()
                 extra_movable = None
@@ -132,9 +127,8 @@ def one_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
                 ############## 阶段 {skill-1} 结束 #############
 
             generated_episode = {
-                "state": traj_states,
-                "action": traj_actions,
-                "point_cloud": traj_pcds
+                "end_pose": np.array(traj_end_poses),
+                "point_cloud": np.array(traj_pcds)
             }
             ############## 结束生成一个 episode ##############
             return generated_episode

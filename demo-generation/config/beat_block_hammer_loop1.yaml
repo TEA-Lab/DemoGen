@@ -16,9 +16,14 @@ ik_revolute_joint_names:
   - joint5
   - joint6
 ik_arm_dof: 6
-ik_use_orientation: false
+# 启用姿态约束以防止机械臂在零空间内剧烈抖动 (Zig-Zag)
+ik_use_orientation: true
 ik_is_endpose: true
 ik_gripper_offset: 0.12
+# 关键修复：启用 IK 合成后端，确保生成的 Action 随物体位置变化而更新 (解决 T-problem)
+synth_joint_action_from_endpose: true
+joint_action_synth_backend: ik
+
 ik_global_trans_matrix_left: [[1, 0, 0], [0, -1, 0], [0, 0, -1]]
 ik_global_trans_matrix_right: [[1, 0, 0], [0, -1, 0], [0, 0, -1]]
 ik_delta_matrix_left: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]

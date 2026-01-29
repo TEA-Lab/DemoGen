@@ -33,9 +33,10 @@
   - `joint_action/left_gripper`
   - `joint_action/right_gripper`
   - `joint_action/vector`
-- 当前 DemoGen 行为：
-  - `state` 固定为 `endpose`
-  - `action` 仅用于内部生成过程（**不再写入输出 HDF5**）
+- 当前 DemoGen 行为（**全链路统一 end_pose**）：
+  - 生成与保存阶段 **只使用 `end_pose`**（内部与写盘都不再出现 `state/action`）
+  - `generated_episode` 仅包含：`end_pose` 与 `point_cloud`
+  - `save_episodes()` 只读取 `end_pose`，写入 HDF5 的 `endpose` 数据集
   - `joint_action/vector` 仅在 `synth_joint_action_from_endpose: true` 且 `joint_action_synth_backend: ik` 时由 IK 合成
   - **不再复用源 `joint_action`**（与源数据彻底解耦）
 
@@ -120,25 +121,21 @@
 ### 2.3 当前实现（RoboTwin集成）
 关键逻辑：
 - `_load_from_hdf5()`
-  - 仅支持 HDF5 读取（移除zarr支持）
-  - `state` 固定读取 `endpose`（观测）
-  - `action` 内部固定等于 `endpose`（用于生成流程）
-  - 输出不写顶层 `/action`（仅写`/joint_action/vector`）
+  - 仅支持 HDF5 读取（移除 zarr 支持）
+  - 仅加载 `endpose`，内部统一命名为 `end_pose`
+  - replay buffer 仅存 `end_pose` 与 `point_cloud`
+  - 输出不写顶层 `/action`（仅写 `/joint_action/vector`）
 - `get_objects_pcd_from_sam_mask()`
   - 用 mask + 相机参数筛点云
   - **风险点**：mask/camera不匹配导致空点云（**已通过可视化验证解决**）
 - `synth_joint_action_from_endpose` / `joint_action_synth_backend`
-  - `none | ik`（RoboTwin扩展，**DemoGen论文未涉及**）
-  - IK逐帧生成关节角目标（轻量，无碰撞约束）
-  - **质量控制**：L2 validation + resampling（见Section 8，**RoboTwin实践核心**）
+  - `none | ik`（RoboTwin 扩展，**DemoGen 论文未涉及**）
+  - IK 逐帧生成关节角目标（轻量，无碰撞约束）
+  - **质量控制**：L2 validation + resampling（见 Section 8，**RoboTwin 实践核心**）
 
 - **action/state 语义控制（RoboTwin扩展）**
-  - `action_source`: `ee | joint | auto`
-  - `state_source`: `ee | joint | auto`
-  - `action_repr`: `delta | absolute`（仅当 `action_source=ee`）
-  - 当前默认：`action_source=ee`、`action_repr=absolute`
-  - **与论文对应**：论文默认EE-space absolute pose（Sec IV-A公式1）
-  - 简化后仅通过 **yaml 配置** 控制（不再使用环境变量覆盖）
+  - 当前实现已统一为 **end_pose-only**：不再对 action/state 做内部切换
+  - 旧配置项 `action_source/state_source/action_repr` 仅用于兼容旧流程
 
 ---
 
@@ -205,6 +202,11 @@
 ---
 
 ## 8. 最近变更与验证结果（beat_block_hammer_loop）
+### end_pose 全链路与可视化（2026-01-30）
+- 生成/写盘/IK 全链路统一使用 `end_pose`，不再出现 `state/action`
+- `infer_ee_xyz_start()` 已改为基于 `end_pose` 推断，避免选错臂切片
+- 可视化对比脚本 `compare_endpose.py` 支持：重合点紫色、时间分层、新点覆盖旧点、旧点渐隐（有最小不透明度）
+- `auto_visualize_dataset.py` 的 endpose GIF 已同步上述渲染逻辑（颜色/分层/渐隐/慢速）
 ### 配置简化
 - 移除模糊匹配与交互式 source 选择：找不到源 HDF5 直接报错。
 - 仅支持 HDF5（移除 zarr 读写）。
@@ -221,6 +223,13 @@
 - IK 参数改为强制配置（缺失直接报错）。
 - 修复 IK 链末端对齐：强制截断到 `link6`（或映射到 `joint6`），避免 `camera_joint` 作为末端。
 
+### end_pose 全链路统一（最新）
+- 生成阶段与写盘阶段全部只使用 `end_pose`（不再出现 `state/action`）
+- `generated_episode` 仅包含：`end_pose` 与 `point_cloud`
+- `save_episodes()` 只读取 `end_pose`，用于写 `endpose` 数据集和 IK 合成
+- `translate_all_frames()` 返回 `end_pose`（不再返回 `state/action`）
+- `debug_utils` 与 `augment_one_stage/augment_two_stage` 已切到 `end_pose`
+
 ### 小样本生成与检查（已完成）
 - 生成目录：`/home/liaohaoran/code/DemoGen/data/datasets/generated/beat_block_hammer_loop_1_test_5_episodes`
 - `check_generated_joint_action.py` 结果：**5/5 OK**
@@ -234,6 +243,10 @@
 - 采用源 `joint_action/vector` 作为 seed，写盘阶段 IK 对齐良好：
   - Right Avg L2 ≈ 0.0057，Right Max L2 ≈ 0.0106
   - 误差大幅降低的原因：末端链路与 endpose 语义一致（`link6`），不再使用 `camera_joint`。
+
+### 生成脚本回归（最新）
+- `bash scripts_sh/bbhl_demogen.sh 20` 已跑通
+- 首次 L2 验证出现 `vector` 缺失提示，自动删除并重生后正常通过（后续 20/20 合格）
 
 ### 合成数据逐条 L2 直方图（最新）
 - 已生成 10 条合成数据并逐条绘制 L2 直方图（右臂）：

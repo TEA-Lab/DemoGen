@@ -47,7 +47,7 @@ class DemoGen:
         cprint(f"Loading data from {zarr_path}", "blue")
         ReplayBuffer = require_replay_buffer()
         self.replay_buffer = ReplayBuffer.copy_from_path(
-            zarr_path, keys=['state', 'action', 'point_cloud'])
+            zarr_path, keys=['end_pose', 'point_cloud'])
         self.n_source_episodes = self.replay_buffer.n_episodes
         self.demo_name = zarr_path.split("/")[-1].split(".")[0]
     

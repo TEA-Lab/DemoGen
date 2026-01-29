@@ -97,7 +97,7 @@ def two_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
             motion_2_frame = ctx.parsing_frames["motion-2"]
             skill_2_frame = ctx.parsing_frames["skill-2"]
         else:
-            ee_poses = source_demo["state"][:, ee_sl]
+            ee_poses = source_demo["end_pose"][:, ee_sl]
             skill_1_frame, motion_2_frame, skill_2_frame = ctx.parse_frames_two_stage(pcds, i, ee_poses)
         print(f"技能1: {skill_1_frame}，运动2: {motion_2_frame}，技能2: {skill_2_frame}")
 
@@ -122,78 +122,58 @@ def two_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
 
             ############## 开始生成一个 episode ##############
             current_frame = 0
-
-            traj_states = []
-            traj_actions = []
             traj_pcds = []
-            trans_sofar = np.zeros(3)
+            
+            # --- 重构核心：统一使用 end_pose ---
+            traj_end_poses = []
+
 
             ############# 阶段 {motion-1} 开始 #############
-            trans_togo = obj_trans_vec.copy()
-            source_demo = ctx.replay_buffer.get_episode(i)
-            start_pos = source_demo["state"][0][ee_sl] - source_demo["action"][0][ee_sl] # 初始位姿
-            end_pos = source_demo["state"][skill_1_frame-1][ee_sl] + trans_togo
+            # 此阶段目标：从初始位置平滑插值到 skill-1 的起始位置
+            
+            # 初始 end_pose
+            # 注意：源数据的第0帧 action 通常是零或无意义的，因此从 state 中推断初始位置
+            initial_end_pose = source_demo["end_pose"][0][ee_sl].copy()
+            
+            # 目标 end_pose
+            target_end_pose_m1 = source_demo["end_pose"][skill_1_frame - 1][ee_sl].copy() + obj_trans_vec
+            
+            # 总位移和步数
+            total_displacement_m1 = target_end_pose_m1 - initial_end_pose
+            num_steps_m1 = skill_1_frame
+            
+            current_end_pose = initial_end_pose.copy()
 
-            if ctx.use_linear_interpolation:
-                step_action = (end_pos - start_pos) / skill_1_frame
-            else:
-                xy_stage_frame = skill_1_frame
-                step_actions = []
-                z_action = end_pos[2] - start_pos[2]
-                xy_action = end_pos[:2] - start_pos[:2]
-
-                if z_action != 0:
-                    z_action = np.sign(z_action) * round(np.abs(z_action), 3)
-                    z_step_num = int(np.abs(z_action) / 0.015)
-                    for _ in range(z_step_num):
-                        step_actions.append(np.array([0, 0, np.sign(z_action) * 0.015]))
-                        xy_stage_frame -= 1
-
-                if xy_stage_frame > 0:
-                    action = xy_action / xy_stage_frame
-                    for _ in range(xy_stage_frame):
-                        step_actions.append(np.array([*action, 0]))
-
-                # 反转 step_actions
-                step_actions = step_actions[::-1]
-
-            for j in range(skill_1_frame):
-                source_action = source_demo["action"][current_frame]
+            for j in range(num_steps_m1):
                 if obj_static:
-                    # 物体静止时，保持 action/state 完全一致。
-                    traj_actions.append(source_action.copy())
-                    state = source_demo["state"][current_frame].copy()
-                    traj_states.append(state)
-                    # trans_sofar 保持为零
+                    # 物体静止时，保持 end_pose 与源数据一致
+                    new_end_pose_xyz = source_demo["end_pose"][current_frame][ee_sl].copy()
                 else:
-                    if not ctx.use_linear_interpolation:
-                        step_action = step_actions[j]
+                    # 线性插值计算当前帧的 end_pose
+                    ratio = (j + 1) / num_steps_m1
+                    new_end_pose_xyz = initial_end_pose + total_displacement_m1 * ratio
 
-                    new_action = source_action.copy()
-                    new_action[ee_sl] = step_action
-                    traj_actions.append(new_action)
-                    trans_this_frame = step_action - source_action[ee_sl]
+                full_end_pose = source_demo["end_pose"][current_frame].copy()
+                full_end_pose[ee_sl] = new_end_pose_xyz
+                traj_end_poses.append(full_end_pose)
+                current_end_pose = new_end_pose_xyz
 
-                    trans_sofar[:3] += trans_this_frame[:3]
-
-                    # "state" 和 "point_cloud" 应考虑累积平移
-                    state = source_demo["state"][current_frame].copy()
-                    state[ee_sl] += trans_sofar
-                    traj_states.append(state)
-
+                # --- 点云变换 ---
+                # trans_sofar 代表了当前帧 end_pose 相对于源轨迹的偏移量
+                trans_sofar = current_end_pose - source_demo["end_pose"][current_frame][ee_sl]
+                
                 source_pcd = source_demo["point_cloud"][current_frame].copy()
                 if ctx.enable_visibility_clipping:
-                    # 预裁剪：移除相机后方点
                     source_pcd = ctx._clip_pcd_by_visibility(source_pcd, current_frame, mode='behind')
+                
                 pcd_obj, pcd_tar, pcd_robot = ctx.pcd_divide(source_pcd, [obj_bbox, tar_bbox])
-                # visualizer.visualize_pointcloud(pcd_robot)
                 pcd_obj = ctx.pcd_translate(pcd_obj, obj_trans_vec)
                 pcd_tar = ctx.pcd_translate(pcd_tar, tar_trans_vec)
                 left_static, robot_movable = ctx._split_left_static_points(pcd_robot)
                 robot_movable = ctx.pcd_translate(robot_movable, trans_sofar)
+                
                 merged = np.concatenate([left_static, robot_movable, pcd_obj, pcd_tar], axis=0)
                 if ctx.enable_visibility_clipping:
-                    # 后裁剪：移除视锥外点，再重采样回固定 N
                     merged = ctx._post_clip_and_resample(merged, current_frame)
                 traj_pcds.append(merged)
 
@@ -201,106 +181,83 @@ def two_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
             ############## 阶段 {motion-1} 结束 #############
 
             ############# 阶段 {skill-1} 开始 #############
-            is_stage_motion2 = current_frame >= motion_2_frame
-            while not is_stage_motion2:
-                action = source_demo["action"][current_frame].copy()
-                traj_actions.append(action)
+            # 此阶段，物体被抓取，end_pose 相对源数据有固定偏移
+            trans_sofar_at_skill1_start = traj_end_poses[-1][ee_sl] - source_demo["end_pose"][skill_1_frame - 1][ee_sl]
 
-                # "state" 和 "point_cloud" 应考虑累积平移
-                state = source_demo["state"][current_frame].copy()
-                state[ee_sl] += trans_sofar
-                traj_states.append(state)
+            while current_frame < motion_2_frame:
+                # end_pose 在源数据基础上叠加固定的偏移
+                new_end_pose_xyz = source_demo["end_pose"][current_frame][ee_sl].copy() + trans_sofar_at_skill1_start
+                full_end_pose = source_demo["end_pose"][current_frame].copy()
+                full_end_pose[ee_sl] = new_end_pose_xyz
+                traj_end_poses.append(full_end_pose)
 
+                # --- 点云变换 ---
                 source_pcd = source_demo["point_cloud"][current_frame].copy()
                 if ctx.enable_visibility_clipping:
                     source_pcd = ctx._clip_pcd_by_visibility(source_pcd, current_frame, mode='behind')
+                
                 pcd_tar, pcd_obj_robot = ctx.pcd_divide(source_pcd, [tar_bbox])
                 pcd_tar = ctx.pcd_translate(pcd_tar, tar_trans_vec)
-                # 在 skill-1 中，物体被抓取，应随右臂一起移动。
-                # 即使物体点落在左侧，也不应被当作静止点。
+                
                 extra_movable = None
                 try:
                     extra_movable = np.all(pcd_obj_robot[:, :3] > obj_bbox[0], axis=1) & np.all(pcd_obj_robot[:, :3] < obj_bbox[1], axis=1)
                 except Exception:
                     extra_movable = None
+                
                 left_static, movable = ctx._split_left_static_points(pcd_obj_robot, extra_movable_mask=extra_movable)
-                movable = ctx.pcd_translate(movable, trans_sofar)
+                # 整个右臂+锤子都跟随偏移
+                movable = ctx.pcd_translate(movable, trans_sofar_at_skill1_start)
+                
                 merged = np.concatenate([left_static, movable, pcd_tar], axis=0)
                 if ctx.enable_visibility_clipping:
                     merged = ctx._post_clip_and_resample(merged, current_frame)
                 traj_pcds.append(merged)
 
                 current_frame += 1
-                is_stage_motion2 = current_frame >= motion_2_frame
             ############## 阶段 {skill-1} 结束 #############
 
             ############# 阶段 {motion-2} 开始 #############
-            trans_togo = tar_trans_vec - obj_trans_vec
-            start_pos = source_demo["state"][motion_2_frame][ee_sl]
-            end_pos = source_demo["state"][skill_2_frame-1][ee_sl] + trans_togo
+            # 此阶段目标：从当前位置平滑插值到 skill-2 的起始位置
+            
+            # 起始 end_pose
+            start_end_pose_m2 = traj_end_poses[-1][ee_sl].copy()
+            
+            # 目标 end_pose
+            target_end_pose_m2 = source_demo["end_pose"][skill_2_frame][ee_sl].copy() + tar_trans_vec
+            
+            # 总位移和步数
+            total_displacement_m2 = target_end_pose_m2 - start_end_pose_m2
+            num_steps_m2 = skill_2_frame - motion_2_frame
 
-            total_steps = (skill_2_frame - motion_2_frame)
-            if ctx.use_linear_interpolation:
-                step_action = (end_pos - start_pos) / total_steps
-            else:
-                xy_stage_frame = skill_2_frame - motion_2_frame
-                step_actions = []
-                z_action = end_pos[2] - start_pos[2]
-                xy_action = end_pos[:2] - start_pos[:2]
+            for k in range(num_steps_m2):
+                # 线性插值计算当前帧的 end_pose
+                ratio = (k + 1) / num_steps_m2
+                new_end_pose_xyz = start_end_pose_m2 + total_displacement_m2 * ratio
+                full_end_pose = source_demo["end_pose"][current_frame].copy()
+                full_end_pose[ee_sl] = new_end_pose_xyz
+                traj_end_poses.append(full_end_pose)
 
-                if z_action != 0:
-                    z_action = np.sign(z_action) * round(np.abs(z_action), 3)
-                    z_step_num = int(np.abs(z_action) / 0.015)
-                    for _ in range(z_step_num):
-                        step_actions.append(np.array([0, 0, np.sign(z_action) * 0.015]))
-                        xy_stage_frame -= 1
-
-                if xy_stage_frame > 0:
-                    action = xy_action / xy_stage_frame
-                    for _ in range(xy_stage_frame):
-                        step_actions.append(np.array([*action, 0]))
-
-            for k in range(total_steps):
-                if not ctx.use_linear_interpolation:
-                    step_action = step_actions[k]
-                source_action = source_demo["action"][current_frame]
-                new_action = source_action.copy()
-                new_action[ee_sl] = step_action
-                traj_actions.append(new_action)
-
-                if ctx.use_linear_interpolation:
-                    ratio = float(k + 1) / float(total_steps)
-                    trans_sofar[:3] = trans_togo * ratio
-                else:
-                    # Use State difference instead of Action [ee_sl] because Action might be Joint space
-                    src_state_curr = source_demo["state"][current_frame][ee_sl]
-                    # Ensure we don't go out of bounds (though range limit protects us)
-                    if current_frame + 1 < len(source_demo["state"]):
-                        src_state_next = source_demo["state"][current_frame+1][ee_sl]
-                        src_delta = src_state_next - src_state_curr
-                    else:
-                        src_delta = source_action[ee_sl] # Fallback
-
-                    trans_this_frame = step_action - src_delta
-                    trans_sofar[:3] += trans_this_frame[:3]
-
-                # "state" 和 "point_cloud" 应考虑累积平移
-                state = source_demo["state"][current_frame].copy()
-                state[ee_sl] += trans_sofar
-                traj_states.append(state)
+                # --- 点云变换 ---
+                # trans_sofar 代表了当前帧 end_pose 相对于源轨迹的偏移量
+                trans_sofar = new_end_pose_xyz - source_demo["end_pose"][current_frame][ee_sl]
 
                 source_pcd = source_demo["point_cloud"][current_frame].copy()
                 if ctx.enable_visibility_clipping:
                     source_pcd = ctx._clip_pcd_by_visibility(source_pcd, current_frame, mode='behind')
+                
                 pcd_tar, pcd_obj_robot = ctx.pcd_divide(source_pcd, [tar_bbox])
                 pcd_tar = ctx.pcd_translate(pcd_tar, tar_trans_vec)
+                
                 extra_movable = None
                 try:
                     extra_movable = np.all(pcd_obj_robot[:, :3] > obj_bbox[0], axis=1) & np.all(pcd_obj_robot[:, :3] < obj_bbox[1], axis=1)
                 except Exception:
                     extra_movable = None
+                
                 left_static, movable = ctx._split_left_static_points(pcd_obj_robot, extra_movable_mask=extra_movable)
                 movable = ctx.pcd_translate(movable, trans_sofar)
+                
                 merged = np.concatenate([left_static, movable, pcd_tar], axis=0)
                 if ctx.enable_visibility_clipping:
                     merged = ctx._post_clip_and_resample(merged, current_frame)
@@ -310,30 +267,55 @@ def two_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
             ############## 阶段 {motion-2} 结束 #############
 
             ############# 阶段 {skill-2} 开始 #############
-            later_frames = ctx.translate_all_frames(
-                source_demo,
-                tar_trans_vec,
-                current_frame,
-                state_xyz_start=int(getattr(ctx, '_ee_xyz_start', 0) or 0),
-                arm_split_enabled=bool(getattr(ctx, 'arm_split_enabled', False)),
-                arm_split_axis=str(getattr(ctx, 'arm_split_axis', 'x')),
-                arm_split_value=float(getattr(ctx, 'arm_split_value', -0.05)),
-                arm_split_left_is_less=bool(getattr(ctx, 'arm_split_left_is_less', True)),
-            )
-            if ctx.enable_visibility_clipping and later_frames.get('point_cloud', None) is not None:
-                # 对后续帧做后裁剪（使用源数据对应帧号）
-                pcds_later = later_frames['point_cloud']
-                clipped = []
-                for off in range(len(pcds_later)):
-                    fi = current_frame + off
-                    clipped.append(ctx._post_clip_and_resample(pcds_later[off], fi))
-                later_frames['point_cloud'] = np.stack(clipped, axis=0)
+            # 此阶段，物体和机械臂一起运动，相对源数据有固定偏移
+            trans_sofar_at_skill2_start = traj_end_poses[-1][ee_sl] - source_demo["end_pose"][skill_2_frame][ee_sl]
+
+            while current_frame < len(source_demo["end_pose"]):
+                new_end_pose_xyz = source_demo["end_pose"][current_frame][ee_sl].copy() + trans_sofar_at_skill2_start
+                full_end_pose = source_demo["end_pose"][current_frame].copy()
+                full_end_pose[ee_sl] = new_end_pose_xyz
+                traj_end_poses.append(full_end_pose)
+
+                # --- 点云变换 ---
+                source_pcd = source_demo["point_cloud"][current_frame].copy()
+                if ctx.enable_visibility_clipping:
+                    source_pcd = ctx._clip_pcd_by_visibility(source_pcd, current_frame, mode='behind')
+                
+                # 在这个阶段，锤子和积木块都可能被移动，但我们的增强只针对目标（积木块）
+                # 因此，我们只平移目标点云，机械臂+锤子点云则根据 end_pose 偏移进行平移
+                pcd_tar, pcd_obj_robot = ctx.pcd_divide(source_pcd, [tar_bbox])
+                pcd_tar = ctx.pcd_translate(pcd_tar, tar_trans_vec)
+                
+                extra_movable = None
+                try:
+                    extra_movable = np.all(pcd_obj_robot[:, :3] > obj_bbox[0], axis=1) & np.all(pcd_obj_robot[:, :3] < obj_bbox[1], axis=1)
+                except Exception:
+                    extra_movable = None
+
+                left_static, movable = ctx._split_left_static_points(pcd_obj_robot, extra_movable_mask=extra_movable)
+                movable = ctx.pcd_translate(movable, trans_sofar_at_skill2_start)
+                
+                merged = np.concatenate([left_static, movable, pcd_tar], axis=0)
+                if ctx.enable_visibility_clipping:
+                    merged = ctx._post_clip_and_resample(merged, current_frame)
+                traj_pcds.append(merged)
+                
+                current_frame += 1
             ############# 阶段 {skill-2} 结束 #############
 
+            # --- 最终数据组装 ---
+            final_end_poses = np.array(traj_end_poses)
+            
+            # 确保长度与源数据一致
+            if len(final_end_poses) != len(source_demo["end_pose"]):
+                cprint(f"[WARN] 生成的轨迹长度 {len(final_end_poses)} 与源数据 {len(source_demo['end_pose'])} 不匹配，将进行截断或填充。", "yellow")
+                min_len = min(len(final_end_poses), len(source_demo["end_pose"]))
+                final_end_poses = final_end_poses[:min_len]
+                traj_pcds = traj_pcds[:min_len]
+
             generated_episode = {
-                "state": np.concatenate([traj_states, later_frames["state"]], axis=0) if len(traj_states) > 0 else later_frames["state"],
-                "action": np.concatenate([traj_actions, later_frames["action"]], axis=0) if len(traj_actions) > 0 else later_frames["action"],
-                "point_cloud": np.concatenate([traj_pcds, later_frames["point_cloud"]], axis=0) if len(traj_pcds) > 0 else later_frames["point_cloud"]
+                "end_pose": final_end_poses,
+                "point_cloud": np.array(traj_pcds)
             }
             
             # 传递 Seed Qpos 给 hdf5_io / ik_synth

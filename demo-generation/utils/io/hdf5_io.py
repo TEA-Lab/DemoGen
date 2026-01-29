@@ -96,10 +96,10 @@ def load_from_hdf5(ctx, hdf5_path: str) -> None:
 
         if 'endpose' not in f:
             raise KeyError('HDF5 缺少 "endpose" 数据集')
-        state = f['endpose'][:]
-        ctx._source_endpose = np.asarray(state)
+        end_pose = f['endpose'][:]
+        ctx._source_endpose = np.asarray(end_pose)
 
-        # PROBLEM FIX: action was aliased to state (endpose).
+        # PROBLEM FIX: action was aliased to endpose.
         # We try to load 'joint_action/vector' or 'action' if available to preserve joint info for IK seeding.
         joint_action = None
         if 'joint_action' in f:
@@ -109,9 +109,6 @@ def load_from_hdf5(ctx, hdf5_path: str) -> None:
         elif 'action' in f:
             joint_action = f['action'][:]
             
-        # Default fallback if no action found
-        action = np.asarray(state)
-        
         # We store joint_action separately if possible
 
         if 'pointcloud' not in f:
@@ -133,9 +130,9 @@ def load_from_hdf5(ctx, hdf5_path: str) -> None:
         if 'episode_ends' in f:
             episode_ends = f['episode_ends'][:]
         else:
-            episode_ends = np.array([state.shape[0]], dtype=np.int64)
+            episode_ends = np.array([end_pose.shape[0]], dtype=np.int64)
 
-        data_dict = {'state': state, 'action': action, 'point_cloud': point_cloud}
+        data_dict = {'end_pose': end_pose, 'point_cloud': point_cloud}
         if joint_action is not None:
              data_dict['joint_action'] = joint_action
              # PROBLEM FIX: ReplayBuffer might drop extra keys. Store in ctx explicitly for retrieval.
@@ -247,14 +244,14 @@ def save_episodes(ctx, generated_episodes, save_dir: str) -> None:
 
     for rel_idx, ep in enumerate(generated_episodes):
         idx = start_idx + rel_idx
-        ep_agent_pos = _cast_like(ep["state"], ref_endpose)
+        ep_agent_pos = _cast_like(ep["end_pose"], ref_endpose)
         ep_point_cloud = np.array(ep["point_cloud"])
         if strict and ref_pcd_dtype is not None:
             try:
                 ep_point_cloud = np.asarray(ep_point_cloud, dtype=ref_pcd_dtype)
             except Exception:
                 ep_point_cloud = np.asarray(ep_point_cloud)
-        ep_action = np.array(ep["action"])
+        ep_action = np.array(ep["end_pose"])
         T = ep_agent_pos.shape[0]
         ep_path = os.path.join(base_dir, f'episode{idx}.hdf5')
 
@@ -274,49 +271,9 @@ def save_episodes(ctx, generated_episodes, save_dir: str) -> None:
                 if backend == 'ik':
                     init_qpos = None
                     if True: # Removed try-except for DEBUG
-                        # 尝试从 action (如果它是 joint action) 获取"最能代表构型"的种子
-                        # 由于 Source 数据前几帧可能是 0 (Waiting/Home)，直接用 Frame 0 可能误导 (导致全0解或无解)
-                        # 策略：寻找前 30 帧中第一个非零 vector
                         if 'seed_qpos' in ep:
-                             init_qpos = ep['seed_qpos']
-                             print(f"DEBUG: Using Seed Qpos passed from augment: {init_qpos}")
-                        elif 'action' in ep and len(ep['action']) > 0:
-                             actions = ep['action']
-                             aa = str(getattr(ctx, 'active_arm', 'auto')).lower()
-                             is_right = (aa == 'right')
-                             
-                             seed_ac = None
-                             # 搜索前 30 帧
-                             search_limit = min(len(actions), 30)
-                             for k in range(search_limit):
-                                 vk = actions[k]
-                                 
-                                 # 提取 active arm joints (排除 gripper 和另一只手)
-                                 # 假设 standard 14-dim structure: L(6) + G(1) + R(6) + G(1)
-                                 curr_q = None
-                                 if len(vk) >= 14:
-                                      if is_right:
-                                           curr_q = vk[7:13]
-                                      else:
-                                           curr_q = vk[0:6]
-                                 
-                                 if curr_q is not None and np.linalg.norm(curr_q) > 0.1:
-                                      seed_ac = vk
-                                      # print(f"Found non-zero seed at frame {k}")
-                                      break
-                             
-                             # 如果都没找到 (说明前30帧都没动?)，再尝试随便找个中间的
-                             if (seed_ac is None or (len(seed_ac)>=14 and 
-                                 (np.linalg.norm(seed_ac[7:13])<1e-3 if is_right else np.linalg.norm(seed_ac[0:6])<1e-3))) \
-                                 and len(actions) > 20:
-                                  seed_ac = actions[20] # Force frame 20
-
-                             if seed_ac is not None and len(seed_ac) >= 14:
-                                  if is_right:
-                                       init_qpos = seed_ac[7:13]
-                                  else:
-                                       init_qpos = seed_ac[0:6]
-                                  print(f"DEBUG: Extracted seed qpos: {init_qpos}")
+                           init_qpos = ep['seed_qpos']
+                           # print(f"DEBUG: Using Seed Qpos passed from augment: {init_qpos}")
                     # except Exception:
                     #    pass
                         

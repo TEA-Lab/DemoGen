@@ -48,8 +48,12 @@ DIMS = "right7"
 SEGMENTS = ["skill1"]
 THR = 0.15
 CAMERA_NAME = "head_camera"
-FPS = 10
+FPS = 6
 POINT_SIZE = 5
+# endpose overlay settings
+OVERLAP_L2_THRESH = 0.001
+FADE_WINDOW = 25
+MIN_ALPHA = 0.35
 # ===========================
 
 THIS_DIR = os.path.abspath(os.path.dirname(__file__))
@@ -182,7 +186,17 @@ def _load_endpose_xyz(h5_path: str) -> np.ndarray:
     return endpose[:, 7:10]
 
 
-def _render_endpose_gif(source_h5: str, synth_h5: str, out_path: str, camera: str, fps: int, point_size: int):
+def _render_endpose_gif(
+    source_h5: str,
+    synth_h5: str,
+    out_path: str,
+    camera: str,
+    fps: int,
+    point_size: int,
+    overlap_l2_thresh: float = OVERLAP_L2_THRESH,
+    fade_window: int = FADE_WINDOW,
+    min_alpha: float = MIN_ALPHA,
+):
     try:
         import cv2
         import imageio
@@ -207,12 +221,27 @@ def _render_endpose_gif(source_h5: str, synth_h5: str, out_path: str, camera: st
     frames = []
     for t in range(num_frames):
         src_pts = source_endpose[: t + 1]
-        src_rgb = np.tile([0, 0, 255], (len(src_pts), 1))
         syn_pts = synth_endpose[: t + 1]
-        syn_rgb = np.tile([255, 0, 0], (len(syn_pts), 1))
-        pts = np.vstack([src_pts, syn_pts])
-        rgb = np.vstack([src_rgb, syn_rgb]).astype(np.float32)
-        frames.append(np.hstack([pts, rgb]))
+        time_idx = np.arange(t + 1)
+
+        dists = np.linalg.norm(src_pts - syn_pts, axis=1)
+        overlap_mask = dists < overlap_l2_thresh
+
+        overlap_pts = src_pts[overlap_mask]
+        overlap_time = time_idx[overlap_mask]
+        overlap_rgb = np.tile([90, 0, 140], (len(overlap_pts), 1))  # deep purple (RGB)
+
+        src_pts = src_pts[~overlap_mask]
+        syn_pts = syn_pts[~overlap_mask]
+        src_time = time_idx[~overlap_mask]
+        syn_time = time_idx[~overlap_mask]
+        src_rgb = np.tile([70, 120, 230], (len(src_pts), 1))  # medium blue (RGB)
+        syn_rgb = np.tile([255, 0, 0], (len(syn_pts), 1))     # red (RGB)
+
+        pts = np.vstack([src_pts, syn_pts, overlap_pts])
+        rgb = np.vstack([src_rgb, syn_rgb, overlap_rgb]).astype(np.float32)
+        times = np.concatenate([src_time, syn_time, overlap_time], axis=0).astype(np.float32)
+        frames.append(np.hstack([pts, rgb, times.reshape(-1, 1)]))
 
     # Render
     _, _, W, H = cam_params[0]
@@ -222,6 +251,7 @@ def _render_endpose_gif(source_h5: str, synth_h5: str, out_path: str, camera: st
         img = np.full((H, W, 3), 255, dtype=np.uint8)
         xyz = pcd[:, :3]
         rgb = pcd[:, 3:6]
+        time_idx = pcd[:, 6] if pcd.shape[1] >= 7 else None
         ones = np.ones((xyz.shape[0], 1))
         X_world = np.hstack([xyz, ones])
         E = np.array(E, dtype=np.float64)
@@ -236,8 +266,22 @@ def _render_endpose_gif(source_h5: str, synth_h5: str, out_path: str, camera: st
             v = (K[1, 1] * X_cam[:, 1] / z_valid) + K[1, 2]
             u = u.astype(int)
             v = v.astype(int)
-            order = np.argsort(z_valid)[::-1]
-            for pt_u, pt_v, c in zip(u[order], v[order], rgb_valid[order]):
+
+            if time_idx is not None:
+                time_valid = time_idx[valid]
+                order = np.lexsort((-z_valid, time_valid))
+            else:
+                order = np.argsort(z_valid)[::-1]
+
+            for idx_draw, (pt_u, pt_v, c) in enumerate(zip(u[order], v[order], rgb_valid[order])):
+                if time_idx is not None:
+                    age = int(i) - int(time_valid[order][idx_draw])
+                    if age <= fade_window:
+                        alpha = max(min_alpha, 1.0 - (age / max(float(fade_window), 1.0)))
+                    else:
+                        alpha = min_alpha
+                    c = alpha * c + (1.0 - alpha) * 255.0
+
                 color_bgr = (int(c[2]), int(c[1]), int(c[0]))
                 cv2.circle(img, (pt_u, pt_v), point_size, color_bgr, -1)
         cv2.putText(
@@ -250,6 +294,10 @@ def _render_endpose_gif(source_h5: str, synth_h5: str, out_path: str, camera: st
             max(1, int(W / 400.0)),
             cv2.LINE_AA,
         )
+        # Legend with updated colors (BGR)
+        cv2.putText(img, "Source (Blue)", (15, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230, 120, 70), 1, cv2.LINE_AA)
+        cv2.putText(img, "Synth (Red)", (15, 75), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1, cv2.LINE_AA)
+        cv2.putText(img, "Overlap (Purple)", (15, 95), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (140, 0, 90), 1, cv2.LINE_AA)
         gif_frames.append(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
 
     gif_path = out_path
@@ -366,7 +414,15 @@ def main() -> int:
         try:
             endpose_out = os.path.join(out_endpose, ep_name.replace(".hdf5", ".gif"))
             gif_path = _render_endpose_gif(
-                source_h5, ep_path, endpose_out, CAMERA_NAME, FPS, POINT_SIZE
+                source_h5,
+                ep_path,
+                endpose_out,
+                CAMERA_NAME,
+                FPS,
+                POINT_SIZE,
+                overlap_l2_thresh=OVERLAP_L2_THRESH,
+                fade_window=FADE_WINDOW,
+                min_alpha=MIN_ALPHA,
             )
             if gif_path:
                 print(f"  endpose GIF：{gif_path}")

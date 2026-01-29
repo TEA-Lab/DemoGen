@@ -12,12 +12,11 @@ def infer_ee_xyz_start(ctx):
         ctx._ee_xyz_start = 0
         return ctx._ee_xyz_start
     if getattr(ctx, 'active_arm', 'auto') == 'right':
-        # 只有在 state/action 维度足够时才有效，否则回退。
+        # 仅依赖 end_pose 维度判断
         try:
             demo0 = ctx.replay_buffer.get_episode(0)
-            s = np.asarray(demo0.get('state', None))
-            a = np.asarray(demo0.get('action', None))
-            if s is not None and s.ndim == 2 and s.shape[1] >= 10 and a is not None and a.ndim == 2 and a.shape[1] >= 10:
+            e = np.asarray(demo0.get('end_pose', None))
+            if e is not None and e.ndim == 2 and e.shape[1] >= 10:
                 ctx._ee_xyz_start = 7
             else:
                 ctx._ee_xyz_start = 0
@@ -28,28 +27,21 @@ def infer_ee_xyz_start(ctx):
     # 自动判断
     try:
         demo0 = ctx.replay_buffer.get_episode(0)
-        s = np.asarray(demo0.get('state', None))
-        a = np.asarray(demo0.get('action', None))
+        e = np.asarray(demo0.get('end_pose', None))
     except Exception:
-        s = None
-        a = None
+        e = None
 
-    if s is None or s.ndim != 2 or s.shape[1] < 3:
+    if e is None or e.ndim != 2 or e.shape[1] < 3:
         ctx._ee_xyz_start = 0
         return ctx._ee_xyz_start
 
-    if s.shape[1] < 10:
-        ctx._ee_xyz_start = 0
-        return ctx._ee_xyz_start
-
-    # 如果 action 维度不匹配 state（例如仅 3D delta），继续使用 [:3]
-    if a is None or a.ndim != 2 or a.shape[1] < 10:
+    if e.shape[1] < 10:
         ctx._ee_xyz_start = 0
         return ctx._ee_xyz_start
 
     try:
-        left_motion = float(np.mean(np.std(s[:, 0:3], axis=0)))
-        right_motion = float(np.mean(np.std(s[:, 7:10], axis=0)))
+        left_motion = float(np.mean(np.std(e[:, 0:3], axis=0)))
+        right_motion = float(np.mean(np.std(e[:, 7:10], axis=0)))
         # 选择运动幅度明显更大的一侧；不明确时默认右侧
         if left_motion > right_motion * 1.2:
             ctx._ee_xyz_start = 0

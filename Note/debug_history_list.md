@@ -39,6 +39,11 @@ strict_output_match_source: true  # dtype 对齐，禁写顶层 /action
 
 **早期踩坑**: Endpose 轨迹跳变（Z 轴丢失、坐标系混淆）、IK 链末端错误（`camera_joint` vs `link6`）已修复。
 
+### 1.5 end_pose 全链路统一与可视化升级（2026-01-30）
+- 生成/写盘/IK/可视化统一使用 `end_pose`，不再出现 state/action
+- 修复 `infer_ee_xyz_start` 误判导致右臂增强失效
+- endpose 可视化新增重合点紫色、时间分层、旧点渐隐（最小不透明度>0），并同步到 `auto_visualize_dataset.py`
+
 ---
 
 ### 2. 配置系统最佳实践（已完成）

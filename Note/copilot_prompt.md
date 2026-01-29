@@ -2,7 +2,7 @@
 
 > **Purpose**: AI assistant context for DemoGen-RoboTwin data generation system  
 > **Audience**: GitHub Copilot / Claude / GPT-4 (for code understanding & debugging)  
-> **Last Updated**: 2026-01-29
+> **Last Updated**: 2026-01-30
 
 This document provides comprehensive context about the DemoGen spatial augmentation pipeline integrated with RoboTwin simulation data collection. Use this to understand the system architecture, resolved issues, and debugging strategies.
 
@@ -118,6 +118,15 @@ This document provides comprehensive context about the DemoGen spatial augmentat
 ---
 
 ## 3. Critical Issues & Resolutions
+
+### 3.0 Endpose-Only Pipeline (2026-01-30)
+
+**Change**: 全链路统一为 `end_pose` 语义，去掉 `state/action` 混用。
+
+**Impact**:
+- 输出 HDF5 仅保留 `/endpose` 与 `/joint_action/vector`（由 IK 合成）
+- 不再写顶层 `/action`，避免语义歧义
+- 可视化与数据校验统一基于 `end_pose`
 
 ### 3.1 Training Failure: Right Arm Folding/Jittering (RESOLVED)
 

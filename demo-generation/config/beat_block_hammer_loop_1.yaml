@@ -11,7 +11,7 @@ task_n_object: 2  # 根据任务实际设置,这里是一个锤子和一个积�
 parsing_frames:
   motion-1: 0
   skill-1: 8
-  motion-2: 29
+  motion-2: 33
   skill-2: 38
 
 mask_names:
@@ -27,12 +27,12 @@ trans_range:
     target: [[-0.1, -0.2, 0], [0.08, 0.1, 0]]
   train:
     object: [[0, 0, 0], [0, 0, 0]]
-    target: [[-0.05, -0.05, 0], [0.05, 0.05, 0]]
+    target: [[-0.05, -0.1, 0], [0.1, 0.1, 0]]
    
 
 generation:
   range_name: train
-  n_gen_per_source: 1
+  n_gen_per_source: 200
   render_video: False
   mode: random
 
