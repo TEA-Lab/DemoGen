@@ -3,7 +3,7 @@
 日期：2026-02-04
 
 > 场景假设（对方账号）
-> - 只有 2 个代码库：`DemoGen/` 与 `LoopBreaker/`
+> - 只有 2 个代码库：`DemoGen/` 与 `RoboTwin/`
 > - 只有 2 个数据文件夹：
 >   1) 源数据（200个 `episode*.hdf5`）
 >   2) mask 文件夹（已准备好的 hammer/block 两张 jpg）
@@ -30,6 +30,10 @@
 
 > 注意：DemoGen 里 `trans_range` 是 **平移增量(delta)**，不是绝对位置。
 > 这次为了“1:4 每条源生成 4 条且尽量不改变整体分布”，建议用很小的 jitter（见下文 config）。
+
+可选（如果你想从 200 条源 episode 里重新计算/复现 uniform50）：
+- 脚本在 `RoboTwin/script/select_blockpos_episodes.py`
+- 用法见脚本 docstring（需要提供 `--data-root`、`--out-json`、`--out-csv`）
 
 ---
 

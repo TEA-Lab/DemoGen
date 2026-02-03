@@ -5,7 +5,6 @@
 #   EP_LIST="0 3 4 ..." bash batch_gen_list.sh \
 #     --demogen_task beat_block_hammer_loop_1_uniform50_1to4 \
 #     --source_dir /abs/path/to/source_episode_dir \
-#     --mask_source_name beat_block_hammer_loop_1 \
 #     --n_gen 4
 #
 # Or:

@@ -28,13 +28,13 @@
 - 迭代：每次加入与当前已选集合“最近距离最大”的点，以获得更均匀的覆盖
 
 实现脚本：
-- `LoopBreaker/script/select_blockpos_episodes.py`
+- `RoboTwin/script/select_blockpos_episodes.py`
 
-## 产物（已生成）
-- JSON（包含 50 个 episode 编号 + 推荐 xlim/ylim）：
-  - `LoopBreaker/data/utils/episode_selection/loop1_blockpos_uniform50.json`
-- CSV（记录所有 episode 的 block 代理位置）：
-  - `LoopBreaker/data/utils/episode_selection/loop1_blockpos_t45_right_xy.csv`
+## 产物（可选生成）
+- JSON（包含 50 个 episode 编号 + 推荐 xlim/ylim）
+- CSV（记录所有 episode 的 block 代理位置）
+
+说明：输出路径可自行指定（不要求放在某个代码库下面）。
 
 ## 选出的 50 条 episode 编号（已排序）
 
@@ -58,17 +58,17 @@
 ## 复现命令
 
 ```bash
-python /home/liaohaoran/code/LoopBreaker/script/select_blockpos_episodes.py \
+python /home/liaohaoran/code/RoboTwin/script/select_blockpos_episodes.py \
   --data-root /home/liaohaoran/code/RoboTwin/data/bbhl_demogen/loop1_rbt/data \
   --frame-idx 45 --arm right --k 50 \
-  --out-json /home/liaohaoran/code/LoopBreaker/data/utils/episode_selection/loop1_blockpos_uniform50.json \
-  --out-csv  /home/liaohaoran/code/LoopBreaker/data/utils/episode_selection/loop1_blockpos_t45_right_xy.csv
+  --out-json /tmp/loop1_blockpos_uniform50.json \
+  --out-csv  /tmp/loop1_blockpos_t45_right_xy.csv
 ```
 
 可选：随机起点（可复现实验变化）
 
 ```bash
-python /home/liaohaoran/code/LoopBreaker/script/select_blockpos_episodes.py \
+python /home/liaohaoran/code/RoboTwin/script/select_blockpos_episodes.py \
   --start random --seed 42
 ```
 
