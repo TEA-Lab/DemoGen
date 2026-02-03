@@ -1,0 +1,48 @@
+defaults:
+  - _base_arx_x5_recover
+
+# 目的：用于“uniform50 + 1:4”纯合成批量生成。
+# - mask 仍复用 beat_block_hammer_loop_1 的目录结构
+# - 输出目录用新的 range_name，避免与其它实验混在一起
+
+source_name: beat_block_hammer_loop_1
+
+# 会被 scripts_sh 覆写为具体 episode*.hdf5；这里只放占位，避免误运行时报错
+source_path: /ABS/PATH/TO/episode0.hdf5
+
+task_n_object: 2
+
+parsing_frames:
+  motion-1: 0
+  skill-1: 8
+  motion-2: 33
+  skill-2: 38
+
+mask_names:
+  object: hammer
+  target: block
+
+mask_prompts:
+  object: "a hand tool with a long thin handle and a small metal hammer head, lying on the table"
+  target: "a red cubic building block"
+
+# 注意：trans_range 是“平移增量(delta)”，会加到 end_pose/点云/对象上
+# 这里给一个很小的 jitter，保证 1:4 时每条源 episode 生成 4 条不完全相同，同时尽量不改变整体分布。
+# 如需更激进的 augmentation，可增大到 0.01~0.02；但过大可能触发 IK 分支跳变。
+trans_range:
+  src:
+    object: [[0, 0, 0], [0, 0, 0]]
+    target: [[0, 0, 0], [0, 0, 0]]
+
+  uniform50_1to4:
+    object: [[0, 0, 0], [0, 0, 0]]
+    target: [[-0.005, -0.005, 0], [0.005, 0.005, 0]]
+
+generation:
+  range_name: uniform50_1to4
+  n_gen_per_source: 4
+  render_video: False
+  mode: random
+
+# IK 质量控制（保留）
+ik_l2_threshold: 0.9
