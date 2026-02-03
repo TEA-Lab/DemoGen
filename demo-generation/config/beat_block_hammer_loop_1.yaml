@@ -1,5 +1,5 @@
 defaults:
-  - _base_arx_x5
+  - _base_arx_x5_recover
 
 source_name: beat_block_hammer_loop_1
 
@@ -18,6 +18,10 @@ mask_names:
   object: hammer
   target: block
 
+mask_prompts:
+  object: "a hand tool with a long thin handle and a small metal hammer head, lying on the table"
+  target: "a red cubic building block"
+
 trans_range:
   src:
     object: [[0, 0, 0], [0, 0, 0]]
@@ -27,7 +31,7 @@ trans_range:
     target: [[-0.1, -0.2, 0], [0.08, 0.1, 0]]
   train:
     object: [[0, 0, 0], [0, 0, 0]]
-    target: [[-0.05, -0.1, 0], [0.1, 0.1, 0]]
+    target: [[0, 0, 0], [0, 0, 0]]
    
 
 generation:

@@ -44,7 +44,17 @@ def point_cloud_to_video(point_clouds: Sequence[np.ndarray], output_file: str, f
     point_size = kwargs.get("point_size", 1)
 
     os.makedirs(os.path.dirname(output_file), exist_ok=True)
-    writer = imageio.get_writer(output_file, fps=fps)
+    # Force ffmpeg for mp4 when available; avoid TIFF fallback that doesn't accept fps
+    fmt = None
+    try:
+        if str(output_file).lower().endswith(('.mp4', '.mkv', '.mov', '.avi')):
+            fmt = 'ffmpeg'
+    except Exception:
+        fmt = None
+    if fmt:
+        writer = imageio.get_writer(output_file, fps=fps, format=fmt)
+    else:
+        writer = imageio.get_writer(output_file, fps=fps)
     logging.getLogger("imageio_ffmpeg").setLevel(logging.ERROR)
 
     def _as_uint8_rgb(c: np.ndarray) -> np.ndarray:

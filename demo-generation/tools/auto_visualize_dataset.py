@@ -2,11 +2,11 @@
 """一键可视化生成数据集（点云 / endpose / joint_action）。
 
 使用方法：
-    1) 修改下方 DATASET_DIR 为合成数据集的绝对路径。
+    1) 修改下方 DATASET_DIR 为合成数据集的绝对路径，或用环境变量覆盖。
     2) 运行：python tools/auto_visualize_dataset.py
 
 本脚本会：
-    - 随机抽取 10 条 episode
+    - 随机抽取至多 20 条 episode（默认 10，可通过环境变量覆盖）
     - 生成点云视频
     - 生成 endpose 轨迹对比 GIF（源 vs 合成）
     - 生成 joint_action 误差直方图（按帧）
@@ -34,16 +34,24 @@ import numpy as np
 import yaml
 
 # ======= USER CONFIG =======
-# Only edit this path for your dataset
-DATASET_DIR = "/home/liaohaoran/code/DemoGen/data/datasets/generated/beat_block_hammer_loop_1_train_100_episodes"
+# Only edit this path for your dataset (or override via env)
+DATASET_DIR = os.getenv(
+    "AUTO_VIS_DATASET",
+    "/home/liaohaoran/code/DemoGen/data/datasets/generated/beat_block_hammer_loop_1_train_1_episodes",
+)
 
 # Optional overrides (leave as None to auto-detect from config)
-DEMOGEN_CONFIG: Optional[str] = None
-SOURCE_H5: Optional[str] = None
+DEMOGEN_CONFIG: Optional[str] = os.getenv("AUTO_VIS_CONFIG") or None
+SOURCE_H5: Optional[str] = os.getenv("AUTO_VIS_SOURCE_H5") or None
+SOURCE_ROOT: Optional[str] = os.getenv("AUTO_VIS_SOURCE_ROOT") or None
 
 # Sampling + metrics config
-NUM_SAMPLES = 10
-RANDOM_SEED: Optional[int] = None  # None => true random each run
+NUM_SAMPLES = int(os.getenv("AUTO_VIS_MAX_SAMPLES", "10"))
+NUM_SAMPLES = max(1, min(NUM_SAMPLES, 20))
+EPISODE_LIST_RAW = os.getenv("AUTO_VIS_EPISODES", "").strip()
+RANDOM_SEED: Optional[int] = (
+    int(os.getenv("AUTO_VIS_SEED")) if os.getenv("AUTO_VIS_SEED") else None
+)
 DIMS = "right7"
 SEGMENTS = ["skill1"]
 THR = 0.15
@@ -86,6 +94,33 @@ def _pick_random(paths: Sequence[str], k: int, seed: Optional[int]) -> List[str]
     k = min(int(k), len(paths))
     rng = random.Random(seed if seed is not None else time.time())
     return rng.sample(list(paths), k)
+
+
+def _parse_episode_list(raw: str, all_paths: Sequence[str]) -> List[str]:
+    if not raw:
+        return []
+    tokens = [t.strip() for t in raw.replace(";", ",").split(",") if t.strip()]
+    if not tokens:
+        return []
+    out = []
+    by_name = {os.path.basename(p): p for p in all_paths}
+    for t in tokens:
+        if t.isdigit():
+            name = f"episode{int(t)}.hdf5"
+            if name in by_name:
+                out.append(by_name[name])
+        else:
+            if t in by_name:
+                out.append(by_name[t])
+    # de-duplicate while preserving order
+    seen = set()
+    uniq = []
+    for p in out:
+        if p in seen:
+            continue
+        seen.add(p)
+        uniq.append(p)
+    return uniq
 
 
 def _dataset_candidates(dataset_dir: str) -> List[str]:
@@ -136,6 +171,17 @@ def _resolve_config_and_source(dataset_dir: str) -> Tuple[str, str]:
     if not source_path:
         raise KeyError("配置中缺少 source_path，请手动设置 SOURCE_H5。")
     return os.path.expanduser(cfg_path), os.path.expanduser(source_path)
+
+
+def _resolve_source_for_episode(ep_path: str, default_source: str, source_root: Optional[str]) -> str:
+    if not source_root:
+        return default_source
+    m = re.search(r"episode(\d+)\.hdf5$", os.path.basename(ep_path))
+    if not m:
+        return default_source
+    idx = int(m.group(1))
+    cand = os.path.join(source_root, f"episode{idx}.hdf5")
+    return cand if os.path.exists(cand) else default_source
 
 
 def _maybe_camera_params(f: h5py.File, camera: str, T: int):
@@ -378,11 +424,18 @@ def main() -> int:
 
     cfg_path, source_h5 = _resolve_config_and_source(dataset_dir)
     print(f"【配置】{cfg_path}")
-    print(f"【源数据】{source_h5}")
-
+    if SOURCE_ROOT:
+        print(f"【源数据根目录】{SOURCE_ROOT}")
+    else:
+        print(f"【源数据】{source_h5}")
     all_paths = _list_episode_paths(dataset_dir)
-    sample_paths = _pick_random(all_paths, NUM_SAMPLES, RANDOM_SEED)
-    print(f"【抽样】随机选择 {len(sample_paths)} 条 episode")
+    forced_paths = _parse_episode_list(EPISODE_LIST_RAW, all_paths)
+    remain = max(0, NUM_SAMPLES - len(forced_paths))
+    pool = [p for p in all_paths if p not in forced_paths]
+    sample_paths = forced_paths + _pick_random(pool, remain, RANDOM_SEED)
+    if forced_paths:
+        print(f"【抽样】指定 {len(forced_paths)} 条 episode：{[os.path.basename(p) for p in forced_paths]}")
+    print(f"【抽样】随机选择 {len(sample_paths) - len(forced_paths)} 条 episode")
 
     out_root = os.path.join(dataset_dir, "visualizations")
     if os.path.isdir(out_root):
@@ -412,9 +465,10 @@ def main() -> int:
 
         # endpose
         try:
+            ep_source_h5 = _resolve_source_for_episode(ep_path, source_h5, SOURCE_ROOT)
             endpose_out = os.path.join(out_endpose, ep_name.replace(".hdf5", ".gif"))
             gif_path = _render_endpose_gif(
-                source_h5,
+                ep_source_h5,
                 ep_path,
                 endpose_out,
                 CAMERA_NAME,
@@ -431,8 +485,10 @@ def main() -> int:
 
         # joint_action metrics
         try:
+            ep_source_h5 = _resolve_source_for_episode(ep_path, source_h5, SOURCE_ROOT)
+            print(f"  源数据：{ep_source_h5}")
             hist_out = os.path.join(out_joint, ep_name.replace(".hdf5", ".png"))
-            _save_joint_action_histogram(source_h5, ep_path, hist_out, DIMS)
+            _save_joint_action_histogram(ep_source_h5, ep_path, hist_out, DIMS)
             print(f"  joint_action 直方图：{hist_out}")
         except Exception as e:
             print(f"  [警告] joint_action 直方图失败：{e}")

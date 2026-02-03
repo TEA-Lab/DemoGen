@@ -239,12 +239,34 @@ def save_episodes(ctx, generated_episodes, save_dir: str) -> None:
         except Exception:
             return np.asarray(arr)
 
+    def _normalize_endpose(arr, ref):
+        a = _cast_like(arr, ref)
+        if isinstance(a, np.ndarray) and a.dtype == object:
+            try:
+                a = np.stack([np.asarray(x) for x in arr], axis=0)
+            except Exception:
+                a = np.asarray([np.asarray(x) for x in arr])
+        if not isinstance(a, np.ndarray):
+            a = np.asarray(a)
+        if a.ndim == 0:
+            a = a.reshape(1, 1)
+        if a.ndim == 1 and ref is not None:
+            ref_arr = np.asarray(ref)
+            if ref_arr.ndim == 2 and ref_arr.shape[1] > 0:
+                d = int(ref_arr.shape[1])
+                if a.size % d == 0:
+                    try:
+                        a = a.reshape(-1, d)
+                    except Exception:
+                        pass
+        return a
+
     ref_endpose = getattr(ctx, '_source_endpose', None)
     ref_pcd_dtype = getattr(ctx, '_source_point_cloud_dtype', None)
 
     for rel_idx, ep in enumerate(generated_episodes):
         idx = start_idx + rel_idx
-        ep_agent_pos = _cast_like(ep["end_pose"], ref_endpose)
+        ep_agent_pos = _normalize_endpose(ep["end_pose"], ref_endpose)
         ep_point_cloud = np.array(ep["point_cloud"])
         if strict and ref_pcd_dtype is not None:
             try:

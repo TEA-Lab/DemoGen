@@ -23,17 +23,42 @@ import numpy as np
 from PIL import Image
 
 
-def _decode_rgb_item(v: np.ndarray | bytes | bytearray) -> Image.Image:
+def _apply_color_order(arr: np.ndarray, order: str) -> np.ndarray:
+    order = order.lower()
+    if order == "rgb":
+        return arr
+    if order == "bgr":
+        if arr.shape[-1] >= 3:
+            arr = arr.copy()
+            arr[..., :3] = arr[..., :3][..., ::-1]
+        return arr
+    if order == "auto":
+        # Heuristic: if channel0 average is notably higher than channel2,
+        # the data is likely stored as BGR (common in OpenCV pipelines).
+        if arr.shape[-1] >= 3:
+            c0 = float(np.mean(arr[..., 0]))
+            c2 = float(np.mean(arr[..., 2]))
+            if c0 - c2 > 5.0:
+                arr = arr.copy()
+                arr[..., :3] = arr[..., :3][..., ::-1]
+        return arr
+    raise ValueError(f"Unknown color order: {order}")
+
+
+def _decode_rgb_item(v: np.ndarray | bytes | bytearray, color_order: str) -> Image.Image:
     # Case 1: bytes-like
     if isinstance(v, (bytes, bytearray, np.bytes_)):
         b = bytes(v)
         try:
             img = Image.open(io.BytesIO(b)).convert("RGB")
-            return img
+            arr = _apply_color_order(np.asarray(img), color_order)
+            return Image.fromarray(arr).convert("RGB")
         except Exception:
             # Fall back to raw bytes -> uint8 array (best effort)
             arr = np.frombuffer(b, dtype=np.uint8)
-            return Image.fromarray(arr)
+            img = Image.fromarray(arr).convert("RGB")
+            arr2 = _apply_color_order(np.asarray(img), color_order)
+            return Image.fromarray(arr2).convert("RGB")
 
     arr = np.asarray(v)
 
@@ -41,15 +66,20 @@ def _decode_rgb_item(v: np.ndarray | bytes | bytearray) -> Image.Image:
     if arr.dtype.kind == "S":
         b = arr.tobytes()
         try:
-            return Image.open(io.BytesIO(b)).convert("RGB")
+            img = Image.open(io.BytesIO(b)).convert("RGB")
+            arr2 = _apply_color_order(np.asarray(img), color_order)
+            return Image.fromarray(arr2).convert("RGB")
         except Exception:
             arr2 = np.frombuffer(b, dtype=np.uint8)
-            return Image.fromarray(arr2)
+            img = Image.fromarray(arr2).convert("RGB")
+            arr3 = _apply_color_order(np.asarray(img), color_order)
+            return Image.fromarray(arr3).convert("RGB")
 
     # Case 3: raw HxWxC
     if arr.ndim == 3:
         if arr.dtype != np.uint8:
             arr = arr.astype(np.uint8)
+        arr = _apply_color_order(arr, color_order)
         return Image.fromarray(arr).convert("RGB")
 
     raise RuntimeError(f"Unsupported rgb frame format: shape={arr.shape}, dtype={arr.dtype}")
@@ -80,13 +110,35 @@ def main() -> None:
     ap.add_argument("--camera", default="head_camera")
     ap.add_argument("--frame", type=int, default=0, help="frame index when not using --all")
     ap.add_argument("--all", action="store_true", help="export all frames")
+    ap.add_argument(
+        "--color_order",
+        default=os.getenv("DEMOGEN_RGB_ORDER", "bgr"),
+        choices=["rgb", "bgr", "auto"],
+        help="Channel order for raw HxWxC arrays or encoded JPEG bytes",
+    )
     ap.add_argument("--quality", type=int, default=95)
+    ap.add_argument(
+        "--format",
+        default=os.getenv("DEMOGEN_EXPORT_FORMAT", "jpg"),
+        choices=["jpg", "png"],
+        help="Output image format",
+    )
+    ap.add_argument(
+        "--prewarm",
+        action="store_true",
+        help="Lightweight prewarm: touch first rgb item to warm HDF5 cache",
+    )
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
 
     with h5py.File(args.h5, "r") as f:
         rgb = _find_rgb_dataset(f, args.camera)
+        if args.prewarm:
+            try:
+                _ = rgb[0]
+            except Exception:
+                pass
         n = int(rgb.shape[0])
 
         if args.all:
@@ -97,9 +149,13 @@ def main() -> None:
             indices = [args.frame]
 
         for i in indices:
-            img = _decode_rgb_item(rgb[i])
-            out_path = os.path.join(args.out_dir, f"{i:06d}.jpg")
-            img.save(out_path, quality=int(args.quality))
+            img = _decode_rgb_item(rgb[i], args.color_order)
+            ext = "png" if args.format == "png" else "jpg"
+            out_path = os.path.join(args.out_dir, f"{i:06d}.{ext}")
+            if args.format == "png":
+                img.save(out_path)
+            else:
+                img.save(out_path, quality=int(args.quality))
 
     print(args.out_dir)
 

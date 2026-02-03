@@ -63,37 +63,25 @@ mkdir -p "${VIS_DIR}"
 
 detail "源 HDF5：" "${SOURCE_H5}"
 step "正在导出 RGB 到：" "${VIS_DIR}"
-detail "参数：" "camera=${CAMERA}," "frame=${FRAME_IDX}," "all=${EXPORT_ALL}"
+detail "参数：" "camera=${CAMERA}," "frame=${FRAME_IDX}," "all=${EXPORT_ALL}" "color_order=${DEMOGEN_RGB_ORDER:-bgr}"
+detail "输出格式：" "${DEMOGEN_EXPORT_FORMAT:-jpg}" "预热：" "${DEMOGEN_PREWARM:-0}"
 
 if [[ "${EXPORT_ALL}" = "1" ]]; then
   run_in_demogen_env python3 "${DEMOGEN_TOOLS_ROOT}/h5_export_rgb.py" \
-    --h5 "${SOURCE_H5}" --out_dir "${VIS_DIR}" --camera "${CAMERA}" --all >/dev/null
+    --h5 "${SOURCE_H5}" --out_dir "${VIS_DIR}" --camera "${CAMERA}" --all \
+    --color_order "${DEMOGEN_RGB_ORDER:-bgr}" \
+    --format "${DEMOGEN_EXPORT_FORMAT:-jpg}" \
+    ${DEMOGEN_PREWARM:+--prewarm} >/dev/null
 else
   run_in_demogen_env python3 "${DEMOGEN_TOOLS_ROOT}/h5_export_rgb.py" \
-    --h5 "${SOURCE_H5}" --out_dir "${VIS_DIR}" --camera "${CAMERA}" --frame "${FRAME_IDX}" >/dev/null
+    --h5 "${SOURCE_H5}" --out_dir "${VIS_DIR}" --camera "${CAMERA}" --frame "${FRAME_IDX}" \
+    --color_order "${DEMOGEN_RGB_ORDER:-bgr}" \
+    --format "${DEMOGEN_EXPORT_FORMAT:-jpg}" \
+    ${DEMOGEN_PREWARM:+--prewarm} >/dev/null
 fi
 
-FIRST_JPG="${VIS_DIR}/$(printf '%06d' "${FRAME_IDX}").jpg"
-[[ -f "${FIRST_JPG}" ]] || die "Expected exported frame not found: ${FIRST_JPG}"
+EXT="${DEMOGEN_EXPORT_FORMAT:-jpg}"
+FIRST_IMG="${VIS_DIR}/$(printf '%06d' "${FRAME_IDX}").${EXT}"
+[[ -f "${FIRST_IMG}" ]] || die "Expected exported frame not found: ${FIRST_IMG}"
 
-log "已准备 SAM 输入图片：" "${FIRST_JPG}"
-step "下一步（手动 mask 步骤）：请把 mask 放到："
-detail "  ${MASK_DIR}/${mask_object}.jpg"
-detail "  ${MASK_DIR}/${mask_target}.jpg"
-
-cat >"${MASK_DIR}/MASK_TODO.txt" <<EOF
-# DemoGen mask TODO
-source_h5=${SOURCE_H5}
-demogen_task=${DEMOGEN_TASK}
-source_name=${source_name}
-mask_idx=${MASK_IDX}
-mask_object=${mask_object}
-mask_target=${mask_target}
-image=${FIRST_JPG}
-
-# Place masks at:
-${MASK_DIR}/${mask_object}.jpg
-${MASK_DIR}/${mask_target}.jpg
-EOF
-
-log "已写入：" "${MASK_DIR}/MASK_TODO.txt"
+log "已准备 SAM 输入图片：" "${FIRST_IMG}"

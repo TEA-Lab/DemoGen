@@ -38,7 +38,13 @@ CFG_LINES="$(query_demogen_cfg "${DEMOGEN_TASK}")"
 # shellcheck disable=SC1090
 source <(echo "${CFG_LINES}")
 
-MASK_DIR="${DEMOGEN_DATA_ROOT}/sam_mask/${source_name}/${MASK_IDX}"
+# Allow hardcoded mask root override, e.g.
+#   DEMOGEN_MASK_ROOT=/abs/path/to/sam_mask/<source_name>
+if [[ -n "${DEMOGEN_MASK_ROOT:-}" ]]; then
+  MASK_DIR="${DEMOGEN_MASK_ROOT}/${MASK_IDX}"
+else
+  MASK_DIR="${DEMOGEN_DATA_ROOT}/sam_mask/${source_name}/${MASK_IDX}"
+fi
 OBJ_MASK="${MASK_DIR}/${mask_object}.jpg"
 TAR_MASK="${MASK_DIR}/${mask_target}.jpg"
 

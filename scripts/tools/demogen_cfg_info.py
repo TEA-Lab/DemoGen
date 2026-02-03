@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import pathlib
 import sys
+import shlex
 
 from omegaconf import OmegaConf
 
@@ -43,9 +44,18 @@ def main() -> None:
     mask_object = mask_names.get("object", "object")
     mask_target = mask_names.get("target", "target")
 
-    print(f"source_name={source_name}")
-    print(f"mask_object={mask_object}")
-    print(f"mask_target={mask_target}")
+    mask_prompts = cfg.get("mask_prompts") or cfg.get("mask_texts") or {}
+    mask_object_prompt = mask_prompts.get("object") or mask_prompts.get("obj") or mask_object
+    mask_target_prompt = mask_prompts.get("target") or mask_prompts.get("tar") or mask_target
+
+    def emit(key: str, value: str) -> None:
+      print(f"{key}={shlex.quote(str(value))}")
+
+    emit("source_name", source_name)
+    emit("mask_object", mask_object)
+    emit("mask_target", mask_target)
+    emit("mask_object_prompt", mask_object_prompt)
+    emit("mask_target_prompt", mask_target_prompt)
 
 
 if __name__ == "__main__":

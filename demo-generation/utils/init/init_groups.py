@@ -8,6 +8,12 @@ def init_data_and_source(ctx, cfg):
     ctx.source_name = cfg.source_name
     strict = bool(getattr(cfg, 'strict_config', False))
 
+    # 覆盖输出目录（避免重复运行追加 episode）
+    try:
+        ctx.overwrite_episodes = bool(getattr(cfg, 'overwrite_episodes', False))
+    except Exception:
+        ctx.overwrite_episodes = False
+
     # 可选：允许直接指定源数据路径（HDF5）
     # 避免在缺少预期 HDF5 时触发交互式输入。
     ctx.source_path = None
@@ -75,9 +81,22 @@ def init_masks_visibility_and_pcd(ctx, cfg):
     except Exception:
         ctx.arm_split_left_is_less = True
 
-    # 简化的 mask 索引（暂不做 per-demo 映射）
-    ctx.mask_demo_idx_offset = 0
-    ctx.mask_demo_ids = None
+    # mask 索引映射（支持 per-demo 映射）
+    try:
+        ctx.mask_demo_idx_offset = int(getattr(cfg, 'mask_demo_idx_offset', 0) or 0)
+    except Exception:
+        ctx.mask_demo_idx_offset = 0
+    try:
+        _ids = getattr(cfg, 'mask_demo_ids', None)
+    except Exception:
+        _ids = None
+    if _ids is None or (isinstance(_ids, (list, tuple)) and len(_ids) == 0):
+        ctx.mask_demo_ids = None
+    else:
+        try:
+            ctx.mask_demo_ids = [int(x) for x in list(_ids)]
+        except Exception:
+            ctx.mask_demo_ids = None
 
     # 可见性裁剪设置（简化默认值）
     ctx.enable_visibility_clipping = True

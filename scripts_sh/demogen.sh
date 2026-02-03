@@ -34,9 +34,12 @@ Usage:
 
 Stages:
   extract   Export first frame into DemoGen sam_mask folder (DEFAULT).
+  mask      Run LangSAM to auto-generate object/target masks.
   wait_mask Block until required mask jpgs exist.
   gen       Run DemoGen (requires masks ready).
   all       extract -> wait_mask -> gen
+  auto      extract -> mask -> wait_mask -> gen (one-click, no manual mask)
+  viz       Visualize latest generated dataset (randomly sample up to 20 episodes).
 EOF
 }
 
@@ -137,6 +140,9 @@ case "${STAGE}" in
   wait_mask)
     bash "${SCRIPT_DIR}/modules/wait_mask.sh" --demogen_task "${DEMOGEN_TASK}" --mask_idx "${MASK_IDX}"
     ;;
+  mask)
+    bash "${SCRIPT_DIR}/modules/langsam_mask.sh" --demogen_task "${DEMOGEN_TASK}" --mask_idx "${MASK_IDX}" --frame "${FRAME_IDX}"
+    ;;
   gen)
     GEN_ARGS=("${COMMON_SRC_ARGS[@]}")
     if [[ -n "${OVR_RANGE}" ]]; then GEN_ARGS+=(--range "${OVR_RANGE}"); fi
@@ -144,6 +150,12 @@ case "${STAGE}" in
     if [[ -n "${OVR_NGEN}" ]]; then GEN_ARGS+=(--n_gen "${OVR_NGEN}"); fi
     if [[ -n "${OVR_RENDER}" ]]; then GEN_ARGS+=(--render_video "${OVR_RENDER}"); fi
     bash "${SCRIPT_DIR}/modules/gen.sh" "${GEN_ARGS[@]}"
+    if [[ "${DEMOGEN_AUTO_VIS:-}" == "1" || "${DEMOGEN_AUTO_VIS:-}" == "true" || "${DEMOGEN_AUTO_VIS:-}" == "True" ]]; then
+      bash "${SCRIPT_DIR}/modules/visualize_dataset.sh" --demogen_task "${DEMOGEN_TASK}" --max_samples "${DEMOGEN_VIS_MAX_SAMPLES:-20}"
+    fi
+    ;;
+  viz)
+    bash "${SCRIPT_DIR}/modules/visualize_dataset.sh" --demogen_task "${DEMOGEN_TASK}" --max_samples "${DEMOGEN_VIS_MAX_SAMPLES:-20}"
     ;;
   all)
     bash "${SCRIPT_DIR}/modules/export_frame.sh" \
@@ -152,6 +164,9 @@ case "${STAGE}" in
       --task_name "${TASK_NAME}" --task_config "${TASK_CONFIG}" --episode_idx "${EPISODE_IDX}" \
       --mask_idx "${MASK_IDX}" \
       --camera "${CAMERA}" --frame "${FRAME_IDX}"
+    if [[ "${DEMOGEN_AUTO_MASK:-}" == "1" || "${DEMOGEN_AUTO_MASK:-}" == "true" || "${DEMOGEN_AUTO_MASK:-}" == "True" ]]; then
+      bash "${SCRIPT_DIR}/modules/langsam_mask.sh" --demogen_task "${DEMOGEN_TASK}" --mask_idx "${MASK_IDX}" --frame "${FRAME_IDX}"
+    fi
     bash "${SCRIPT_DIR}/modules/wait_mask.sh" --demogen_task "${DEMOGEN_TASK}" --mask_idx "${MASK_IDX}"
     GEN_ARGS=("${COMMON_SRC_ARGS[@]}")
     if [[ -n "${OVR_RANGE}" ]]; then GEN_ARGS+=(--range "${OVR_RANGE}"); fi
@@ -159,6 +174,28 @@ case "${STAGE}" in
     if [[ -n "${OVR_NGEN}" ]]; then GEN_ARGS+=(--n_gen "${OVR_NGEN}"); fi
     if [[ -n "${OVR_RENDER}" ]]; then GEN_ARGS+=(--render_video "${OVR_RENDER}"); fi
     bash "${SCRIPT_DIR}/modules/gen.sh" "${GEN_ARGS[@]}"
+    if [[ "${DEMOGEN_AUTO_VIS:-}" == "1" || "${DEMOGEN_AUTO_VIS:-}" == "true" || "${DEMOGEN_AUTO_VIS:-}" == "True" ]]; then
+      bash "${SCRIPT_DIR}/modules/visualize_dataset.sh" --demogen_task "${DEMOGEN_TASK}" --max_samples "${DEMOGEN_VIS_MAX_SAMPLES:-20}"
+    fi
+    ;;
+  auto)
+    bash "${SCRIPT_DIR}/modules/export_frame.sh" \
+      --demogen_task "${DEMOGEN_TASK}" \
+      --source_h5 "${SOURCE_H5}" \
+      --task_name "${TASK_NAME}" --task_config "${TASK_CONFIG}" --episode_idx "${EPISODE_IDX}" \
+      --mask_idx "${MASK_IDX}" \
+      --camera "${CAMERA}" --frame "${FRAME_IDX}"
+    bash "${SCRIPT_DIR}/modules/langsam_mask.sh" --demogen_task "${DEMOGEN_TASK}" --mask_idx "${MASK_IDX}" --frame "${FRAME_IDX}"
+    bash "${SCRIPT_DIR}/modules/wait_mask.sh" --demogen_task "${DEMOGEN_TASK}" --mask_idx "${MASK_IDX}"
+    GEN_ARGS=("${COMMON_SRC_ARGS[@]}")
+    if [[ -n "${OVR_RANGE}" ]]; then GEN_ARGS+=(--range "${OVR_RANGE}"); fi
+    if [[ -n "${OVR_MODE}" ]]; then GEN_ARGS+=(--mode "${OVR_MODE}"); fi
+    if [[ -n "${OVR_NGEN}" ]]; then GEN_ARGS+=(--n_gen "${OVR_NGEN}"); fi
+    if [[ -n "${OVR_RENDER}" ]]; then GEN_ARGS+=(--render_video "${OVR_RENDER}"); fi
+    bash "${SCRIPT_DIR}/modules/gen.sh" "${GEN_ARGS[@]}"
+    if [[ "${DEMOGEN_AUTO_VIS:-}" == "1" || "${DEMOGEN_AUTO_VIS:-}" == "true" || "${DEMOGEN_AUTO_VIS:-}" == "True" ]]; then
+      bash "${SCRIPT_DIR}/modules/visualize_dataset.sh" --demogen_task "${DEMOGEN_TASK}" --max_samples "${DEMOGEN_VIS_MAX_SAMPLES:-20}"
+    fi
     ;;
   *)
     echo "Unknown stage: ${STAGE}" >&2

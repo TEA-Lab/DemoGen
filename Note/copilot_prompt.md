@@ -13,11 +13,11 @@ This document provides comprehensive context about the DemoGen spatial augmentat
 ### 1.1 Core Pipeline
 ```
 ┌──────────────────────────────────────────────────────────────────┐
-│ [RoboTwin Collection] → [DemoGen Augmentation] → [Policy Training] │
-│         ↓                        ↓                       ↓         │
-│  Script-based policy      TAMP-based synthesis      DP3/RDT/Pi0   │
-│  endpose + joint_action   IK quality control        Cyclic tasks  │
-│      loop_counter         L2 validation (0.9)       CycleManip    │
+│[RoboTwin Collection] → [DemoGen Augmentation] → [Policy Training]│
+│         ↓                        ↓                       ↓       │
+│  Script-based policy      TAMP-based synthesis      DP3/RDT/Pi0  │
+│  endpose + joint_action   IK quality control        Cyclic tasks │
+│      loop_counter         L2 validation (0.9)       CycleManip   │
 └──────────────────────────────────────────────────────────────────┘
 ```
 

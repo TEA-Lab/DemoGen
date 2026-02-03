@@ -12,6 +12,10 @@ data/sam_mask/**
 !data/sam_mask/get_mask.py
 !data/sam_mask/.gitkeep
 
+# Debug / temp data
+data/debug_masks/
+data/debug_*/
+
 outputs/*
 
 # DemoGen 本地调试产物
@@ -61,6 +65,24 @@ MANIFEST
 *.mp4
 *.gif
 *.avi
+
+# large artifacts / datasets
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.h5
+*.hdf5
+*.zarr
+*.npy
+*.npz
+*.pkl
+*.pickle
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.7z
 
 # visualization outputs
 data/**/visualizations/**

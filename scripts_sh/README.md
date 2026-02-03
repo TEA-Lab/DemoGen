@@ -3,7 +3,7 @@
 这组脚本参考 RoboTwin 的 `scripts_sh` 风格：
 
 - **参数仅作为“统一路径形式”下的数据目录/配置文件搜索依据**（task_name / task_config / episode_idx），尽量把其它细节留给 hydra 配置。
-- **LangSAM/mask 步骤不做无脑自动化**：集群侧只导出首帧并给出需要上传的 mask 路径；你可以按当前流程本地生成 mask 再回传。
+- **LangSAM 自动化可选**：默认仍是“导出首帧 -> 手动生成/上传 mask”。如需自动化，可在 `demogen.sh` 使用 `mask` 阶段，或在 `all` 阶段设置 `DEMOGEN_AUTO_MASK=1`。
 
 ## 依赖/环境
 
@@ -43,6 +43,10 @@ bash scripts_sh/demogen.sh beat_block_hammer_loop_1 beat_block_hammer_loop loop1
 - `$DEMOGEN_DATA_ROOT/sam_mask/<source_name>/<mask_idx>/<mask_object>.jpg`
 - `$DEMOGEN_DATA_ROOT/sam_mask/<source_name>/<mask_idx>/<mask_target>.jpg`
 
+> 颜色通道提示：首帧导出默认使用 `bgr`（适配 RoboTwin 数据）。如需恢复为 RGB，可设置：
+>
+> - `DEMOGEN_RGB_ORDER=rgb`
+
 ### 2) 等待 mask 就绪（wait_mask，可选）
 
 ```bash
@@ -79,13 +83,44 @@ bash scripts_sh/demogen.sh beat_block_hammer_loop_1 beat_block_hammer_loop loop1
 
 生成输出默认在：`$DEMOGEN_DATA_ROOT/datasets/generated/`。
 
+### 4) LangSAM 自动 mask（可选）
+
+如果你希望在集群上直接自动生成 mask：
+
+```bash
+bash scripts_sh/demogen.sh beat_block_hammer_loop_1 beat_block_hammer_loop loop1-8-all 0 mask
+```
+
+或使用“一键 all + 自动 mask”：
+
+```bash
+DEMOGEN_AUTO_MASK=1 bash scripts_sh/demogen.sh beat_block_hammer_loop_1 beat_block_hammer_loop loop1-8-all 0 all
+```
+
+也可以直接使用一键 `auto` 阶段（无须设置环境变量）：
+
+```bash
+bash scripts_sh/demogen.sh beat_block_hammer_loop_1 beat_block_hammer_loop loop1-8-all 0 auto
+```
+
+### 5) 批量生成 mask（按 episode 序号）
+
+```bash
+bash scripts_sh/modules/batch_mask.sh \
+  --demogen_task beat_block_hammer_loop_1 \
+  --task_name beat_block_hammer_loop --task_config loop1-8-all \
+  --start 0 --end 199
+```
+
 ## 分步脚本
 
 新脚本（推荐）：
 
 - `export_frame.sh`：从 `episode*.hdf5` 导出首帧/全帧到 `sam_mask/.../vis_all/`
+- `langsam_mask.sh`：使用 LangSAM 生成 object/target mask
 - `wait_mask.sh`：等待/检查 object&target mask jpg
 - `gen.sh`：运行 hydra DemoGen（会 override `source_path`、`data_root`、`mask_demo_ids`）
+- `batch_mask.sh`：批量生成 mask（LangSAM）
 - `write_loop_times.sh`：从 `*_episodes/` 写出 `loop_times.txt`（支持 `--out`）
 
 批处理：

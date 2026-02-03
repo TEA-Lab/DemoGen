@@ -1,6 +1,7 @@
 import os
 import json
 import shutil
+import glob
 
 import numpy as np
 from termcolor import cprint
@@ -37,6 +38,7 @@ def two_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
         raise NotImplementedError
 
     generated_episodes = []
+    saved_by_temp = False
     ee_sl = ctx._ee_xyz_slice()
     # 遍历每个源演示
     for i in range(ctx.n_source_episodes):
@@ -420,7 +422,7 @@ def two_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
                         except Exception:
                             camera_params = None
                         ctx.point_cloud_to_video(generated_episode["point_cloud"], video_path, camera_params=camera_params)
-                    
+
                     # 【完整重采样：立即保存并验证，不合格则重新生成】
                     l2_threshold = float(getattr(ctx, 'ik_l2_threshold', 0.9))
                     if l2_threshold > 0:
@@ -431,8 +433,22 @@ def two_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
                             # 创建输出目录
                             base_dir = os.path.join(ctx.data_root, "datasets", "generated", f"{ctx.source_name}_{ctx.gen_name}_{n_demos}_episodes")
                             os.makedirs(base_dir, exist_ok=True)
-                            
+
+                            # 追加编号：避免覆盖已有 episode
                             ep_idx = len(generated_episodes) - 1
+                            if not bool(getattr(ctx, 'overwrite_episodes', False)):
+                                try:
+                                    import re
+                                    existing = glob.glob(os.path.join(base_dir, 'episode*.hdf5'))
+                                    nums = []
+                                    for p in existing:
+                                        m = re.search(r'episode(?:_)?(\d+)\.hdf5$', os.path.basename(p))
+                                        if m:
+                                            nums.append(int(m.group(1)))
+                                    if nums:
+                                        ep_idx = max(nums) + 1
+                                except Exception:
+                                    pass
                             ep_path = os.path.join(base_dir, f'episode{ep_idx}.hdf5')
                             
                             # 临时保存
@@ -471,6 +487,7 @@ def two_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
                                     continue
                                 else:
                                     cprint(f"✅ Episode {ep_idx}: L2={avg_l2:.3f} (max={max_l2:.3f}) 合格", 'green')
+                                saved_by_temp = True
                     
                     # ctx._examine_episode(generated_episode, aug_setting, i, obj_trans_vec, tar_trans_vec)
                     break
@@ -484,3 +501,9 @@ def two_stage_augment(ctx, n_demos, render_video=False, gen_mode='random'):
                         first_try = False
                         continue
                     raise
+
+    # 保存生成的 episodes
+    # 若已通过临时文件+L2校验逐条写入，则无需再次整批写入，避免重复。
+    if not saved_by_temp:
+        save_path = os.path.join(ctx.data_root, "datasets", "generated", f"{ctx.source_name}_{ctx.gen_name}_{n_demos}.hdf5")
+        ctx.save_episodes(generated_episodes, save_path)
