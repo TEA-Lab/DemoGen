@@ -37,6 +37,24 @@
 
 ---
 
+## 0.3 （重要）新账号常见缺失：RoboTwin 资产未下载（例如 URDF）
+
+`RoboTwin/assets/` 默认被 `.gitignore` 排除，第一次使用需要下载并解压资产包（含 `embodiments.zip`，里面有 `X5A.urdf`）。
+
+检查：
+
+```bash
+ls -la RoboTwin/assets/embodiments/ARX-X5/X5A.urdf || echo "MISSING_URDF"
+```
+
+一键下载/解压：
+
+```bash
+bash RoboTwin/script/_download_assets.sh
+```
+
+---
+
 ## 1. 目录约定（对方账号必须对齐）
 
 下面用两个变量描述对方账号的“两个数据文件夹”：
