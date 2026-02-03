@@ -1,0 +1,43 @@
+defaults:
+  - _base_arx_x5_recover
+
+# 目的：用于“uniform50 + 1:10”纯合成批量生成。
+
+source_name: beat_block_hammer_loop_1
+
+# 会被 scripts_sh 覆写为具体 episode*.hdf5；这里只放占位，避免误运行时报错
+source_path: /ABS/PATH/TO/episode0.hdf5
+
+task_n_object: 2
+
+parsing_frames:
+  motion-1: 0
+  skill-1: 8
+  motion-2: 33
+  skill-2: 38
+
+mask_names:
+  object: hammer
+  target: block
+
+mask_prompts:
+  object: "a hand tool with a long thin handle and a small metal hammer head, lying on the table"
+  target: "a red cubic building block"
+
+# 注意：trans_range 是“平移增量(delta)”。
+trans_range:
+  src:
+    object: [[0, 0, 0], [0, 0, 0]]
+    target: [[0, 0, 0], [0, 0, 0]]
+
+  uniform50_1to10:
+    object: [[0, 0, 0], [0, 0, 0]]
+    target: [[-0.005, -0.005, 0], [0.005, 0.005, 0]]
+
+generation:
+  range_name: uniform50_1to10
+  n_gen_per_source: 10
+  render_video: False
+  mode: random
+
+ik_l2_threshold: 0.9
