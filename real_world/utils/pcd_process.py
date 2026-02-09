@@ -9,6 +9,14 @@ from scipy.spatial.transform import Rotation as R
 import fpsample
 from sklearn.cluster import DBSCAN
 from time import time
+import sys
+
+_THIS_DIR = os.path.abspath(os.path.dirname(__file__))
+_REAL_WORLD_DIR = os.path.abspath(os.path.join(_THIS_DIR, os.pardir))
+_PCD_VIS_DIR = os.path.join(_REAL_WORLD_DIR, "pcd_visualizer")
+if _PCD_VIS_DIR not in sys.path:
+    sys.path.insert(0, _PCD_VIS_DIR)
+
 import pcd_visualizer
 from dataclasses import dataclass, field
 from typing import List

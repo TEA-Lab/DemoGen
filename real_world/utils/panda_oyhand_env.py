@@ -10,6 +10,15 @@ from scipy.spatial.transform import Rotation as R,Slerp
 from realsense_camera import RealSense_Camera
 from pcd_process import preprocess_point_cloud, pcd_crop, pcd_cluster
 
+import sys
+import os
+
+_THIS_DIR = os.path.abspath(os.path.dirname(__file__))
+_REAL_WORLD_DIR = os.path.abspath(os.path.join(_THIS_DIR, os.pardir))
+_PCD_VIS_DIR = os.path.join(_REAL_WORLD_DIR, "pcd_visualizer")
+if _PCD_VIS_DIR not in sys.path:
+    sys.path.insert(0, _PCD_VIS_DIR)
+
 from pcd_visualizer import visualize_pointcloud
 
 CAMERA_ID = 'f0211830'
