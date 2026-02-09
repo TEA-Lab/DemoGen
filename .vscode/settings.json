@@ -1,0 +1,12 @@
+{
+  "terminal.integrated.profiles.linux": {
+    "bash (no-login)": {
+      "path": "/bin/bash",
+      "args": ["-i"],
+      "icon": "terminal-bash"
+    }
+  },
+  "terminal.integrated.defaultProfile.linux": "bash (no-login)",
+  "terminal.integrated.inheritEnv": true,
+  "terminal.integrated.confirmOnExit": "never"
+}
