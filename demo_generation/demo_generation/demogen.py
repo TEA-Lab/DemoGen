@@ -11,10 +11,68 @@ from termcolor import cprint
 from demo_generation.mask_util import restore_and_filter_pcd
 import imageio
 from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation as R
 from tqdm import tqdm
 from matplotlib.ticker import FixedLocator, FormatStrFormatter
 import matplotlib.pyplot as plt
 import logging
+
+# mask_util.restore_and_filter_pcd hardcodes the real Franka+RealSense rig,
+# breaks on sim point clouds. Per-camera K/R_ext for world_frame_filter_pcd
+# instead (gated by cfg.sim_camera_masking), matched to the mask's resolution.
+_WASH_PLATES_BIRDVIEW_R_EXT = np.array([
+    [1.0, 0.0, 0.0, 1.4],
+    [0.0, -0.6853646990049911, 0.7281999926928028, -1.2],
+    [0.0, -0.7281999926928028, -0.6853646990049911, 1.8],
+    [0.0, 0.0, 0.0, 1.0],
+])
+SIM_CAMERA_CALIB = {
+    "wash_plates_birdview_480": {
+        "K": np.array([[312.7740894818894, 0.0, 240.0], [0.0, 312.7740894818894, 240.0], [0.0, 0.0, 1.0]]),
+        "R_ext": _WASH_PLATES_BIRDVIEW_R_EXT,
+    },
+    # subtasks 4/6 (plate_1): birdview has no sightline, so these are
+    # one-off wrist-camera snapshot calibrations, valid only at the exact captured frame.
+    "wash_plates_subtask4_wrist_2502": {
+        "K": np.array([[220.88250650988934, 0.0, 240.0], [0.0, 220.88250650988934, 240.0], [0.0, 0.0, 1.0]]),
+        "R_ext": np.array([
+            [0.546306574842997, -0.20513192582933726, -0.8120775943768308, 1.1823186654555549],
+            [-0.6052446178630787, -0.766889352647739, -0.21344712071918, -0.33539186612278526],
+            [-0.5789888417155284, 0.608113158713968, -0.5431116895886442, 0.8473483948770795],
+            [0.0, 0.0, 0.0, 1.0],
+        ]),
+    },
+    "wash_plates_subtask6_wrist_3113": {
+        "K": np.array([[220.88250650988934, 0.0, 240.0], [0.0, 220.88250650988934, 240.0], [0.0, 0.0, 1.0]]),
+        "R_ext": np.array([
+            [-0.07867043285231776, -0.9055606807339204, -0.41685826908380796, 1.224928552081637],
+            [0.5236470968445021, -0.3933584272019135, 0.7556870157119033, -0.39283306477462326],
+            [-0.8482951614627744, -0.15883639777442854, 0.5051398992169296, 1.4675005453444812],
+            [0.0, 0.0, 0.0, 1.0],
+        ]),
+    },
+}
+
+
+def world_frame_filter_pcd(pcd, mask, calib_key):
+    """Sim-camera replacement for mask_util.restore_and_filter_pcd."""
+    calib = SIM_CAMERA_CALIB[calib_key]
+    K, R_ext = calib["K"], calib["R_ext"]
+    pose_inv = np.linalg.inv(R_ext)
+    xyz = pcd[:, :3]
+    homog = np.concatenate([xyz, np.ones((xyz.shape[0], 1))], axis=1)
+    K_exp = np.eye(4)
+    K_exp[:3, :3] = K
+    world_to_pixel = K_exp @ pose_inv
+    proj = (world_to_pixel @ homog.T).T
+    proj = proj / proj[:, 2:3]
+    cols = np.round(proj[:, 0]).astype(int)
+    rows = np.round(proj[:, 1]).astype(int)
+    h, w = mask.shape[:2]
+    valid = (rows >= 0) & (rows < h) & (cols >= 0) & (cols < w)
+    keep = np.zeros(pcd.shape[0], dtype=bool)
+    keep[valid] = mask[rows[valid], cols[valid]]
+    return pcd[keep]
 
 
 class DemoGen:
@@ -29,6 +87,8 @@ class DemoGen:
         self.use_manual_parsing_frames = cfg.use_manual_parsing_frames
         self.parsing_frames = cfg.parsing_frames
         self.mask_names = cfg.mask_names
+        self.sim_camera_masking = bool(cfg.get("sim_camera_masking", False))  # see SIM_CAMERA_CALIB above
+        self.mask_calib_key = cfg.get("mask_calib_key", None)
 
         self.gen_name = cfg.generation.range_name
         self.object_trans_range = cfg.trans_range[self.gen_name]["object"]
@@ -102,7 +162,11 @@ class DemoGen:
         assert object_or_target in ["object", "target"]
         mask = imageio.imread(os.path.join(self.data_root, f"sam_mask/{self.source_name}/{demo_idx}/{self.mask_names[object_or_target]}.jpg"))
         mask = mask > 128
-        filtered_pcd = restore_and_filter_pcd(pcd, mask)
+        if self.sim_camera_masking:
+            assert self.mask_calib_key, "sim_camera_masking=true requires mask_calib_key in cfg"
+            filtered_pcd = world_frame_filter_pcd(pcd, mask, self.mask_calib_key)
+        else:
+            filtered_pcd = restore_and_filter_pcd(pcd, mask)
         return filtered_pcd
     
     def generate_demo(self):
@@ -548,6 +612,85 @@ class DemoGen:
             vis.save_visualization_to_file(pointcloud=pcd, file_path=os.path.join(debug_save_dir, f"frame_{i}.html"))
 
         # vis.preview_in_open3d(pcds)
+    def rotate_augment(self, n_demos, rot_pivot, rot_axis, angle_range, gen_mode='random'):
+        """Fixed-pivot articulated augmentation (cabinet hinge, faucet handle) --
+        pivot fixed, only the swing angle varies (angle_range)."""
+        # rot_pivot, rot_axis: (3,) world-frame.
+        axis_unit = np.asarray(rot_axis, dtype=np.float64)
+        axis_unit = axis_unit / np.linalg.norm(axis_unit)
+        rot_pivot = np.asarray(rot_pivot, dtype=np.float64)
+
+        if gen_mode == 'random':
+            angles = np.random.uniform(angle_range[0], angle_range[1], size=n_demos)
+        elif gen_mode == 'grid':
+            angles = np.linspace(angle_range[0], angle_range[1], n_demos)
+        else:
+            raise NotImplementedError
+
+        generated_episodes = []
+        for i in range(self.n_source_episodes):
+            cprint(f"Generating rotate-augmented demos for source demo {i}", "blue")
+            source_demo = self.replay_buffer.get_episode(i)
+            pcds = source_demo["point_cloud"]
+            # expects one arm's 7 dims (pos+axis-angle+gripper), not the full
+            # 14-dim dual-arm record -- call once per arm for parts that move
+            # together (e.g. both cabinet doors), fuse results by the caller.
+            states = source_demo["state"]
+            actions = source_demo["action"]
+            T = pcds.shape[0]
+
+            pcd_obj0 = self.get_objects_pcd_from_sam_mask(pcds[0], i, "object")
+            obj_bbox = self.pcd_bbox(pcd_obj0)
+
+            # per-frame angle from the object pcd's centroid displacement about
+            # the pivot -- avoids needing raw joint qpos, not in the zarr.
+            centroid0 = pcd_obj0[:, :3].mean(axis=0) - rot_pivot
+            centroid0_proj = centroid0 - np.dot(centroid0, axis_unit) * axis_unit
+            recorded_angles = np.zeros(T)
+            for t in range(T):
+                pcd_obj_t, _ = self.pcd_divide(pcds[t].copy(), [obj_bbox])
+                if pcd_obj_t.shape[0] == 0:
+                    recorded_angles[t] = recorded_angles[t - 1] if t > 0 else 0.0
+                    continue
+                centroid_t = pcd_obj_t[:, :3].mean(axis=0) - rot_pivot
+                centroid_t_proj = centroid_t - np.dot(centroid_t, axis_unit) * axis_unit
+                denom = np.linalg.norm(centroid0_proj) * np.linalg.norm(centroid_t_proj) + 1e-8
+                cos_a = np.clip(np.dot(centroid0_proj, centroid_t_proj) / denom, -1.0, 1.0)
+                cross = np.cross(centroid0_proj, centroid_t_proj)
+                sign = np.sign(np.dot(cross, axis_unit)) or 1.0
+                recorded_angles[t] = sign * np.degrees(np.arccos(cos_a))
+            recorded_final = recorded_angles[-1]
+
+            for target_angle in tqdm(angles):
+                ratio = target_angle / recorded_final if abs(recorded_final) > 1e-3 else 0.0
+                traj_states, traj_actions, traj_pcds = [], [], []
+                for t in range(T):
+                    delta_deg = recorded_angles[t] * ratio
+                    rot = R.from_rotvec(axis_unit * np.deg2rad(delta_deg))
+
+                    pcd_t = self.pcd_rotate(pcds[t].copy(), rot_pivot, rot_axis, delta_deg)
+                    traj_pcds.append(pcd_t)
+
+                    state = states[t].copy()
+                    state[:3] = rot.apply(state[:3] - rot_pivot) + rot_pivot
+                    state_ori = R.from_rotvec(state[3:6])
+                    state[3:6] = (rot * state_ori).as_rotvec()
+                    traj_states.append(state)
+
+                    # action left as recorded, not re-derived from scaled
+                    # deltas -- known simplification, state is ground truth.
+                    traj_actions.append(actions[t].copy())
+
+                generated_episodes.append({
+                    "state": traj_states,
+                    "action": traj_actions,
+                    "point_cloud": traj_pcds,
+                })
+
+        save_path = os.path.join(
+            self.data_root, "datasets", "generated", f"{self.source_name}_{self.gen_name}_{n_demos}.zarr"
+        )
+        self.save_episodes(generated_episodes, save_path)
 
     def _examine_actions(self, demo_trajectory):
         vfunc = np.vectorize("{:.2e}".format)
@@ -692,6 +835,17 @@ class DemoGen:
         """
         pcd_ = pcd.copy()
         pcd_[:, :3] += trans_vec
+        return pcd_
+
+    @staticmethod
+    def pcd_rotate(pcd, rot_center, rot_axis, rot_degree):
+        """Rotate pcd by rot_degree about an arbitrary world-frame axis through
+        rot_center -- generalizes demogen_bimanual.py's Z-axis-only version."""
+        axis_unit = np.asarray(rot_axis, dtype=np.float64)
+        axis_unit = axis_unit / np.linalg.norm(axis_unit)
+        rot = R.from_rotvec(axis_unit * np.deg2rad(rot_degree))
+        pcd_ = pcd.copy()
+        pcd_[:, :3] = rot.apply(pcd[:, :3] - rot_center) + rot_center
         return pcd_
 
     @staticmethod

@@ -4,7 +4,7 @@ demo_path: /mnt/afs/NTU_slab/hanchong/projects/AceDojo/release_dist/g2-one-plate
 repo_root: /mnt/afs/NTU_slab/hanchong/projects/AceDojo/third_party/DemoGen
 
 cameras:
-  birdview: wash_plates_birdview
+  birdview: demogen_birdview
   wrist: robot0_left_wrist
 
 # world-frame workspace bbox around cabinet/sink/plate/dish_brush (frame0 poses: cabinet~1.25,-0.17,1.85; sink~1.25,-0.30,0.94; plate~1.04,-0.30,0.78; dish_brush~1.83,-0.49,0.99)
