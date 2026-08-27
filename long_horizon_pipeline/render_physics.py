@@ -1,6 +1,6 @@
-"""Full continuous physics replay + render, one unreset simulation per
-episode, config-driven -- translate teleports once, rotate re-derives the
-joint angle every frame.
+"""Full continuous physics replay + render (4-cam DEFAULT_BENCHMARK_CAMERAS
+strip), one unreset simulation per episode, config-driven -- translate
+teleports once, rotate re-derives the joint angle every frame.
 """
 import argparse
 import json
@@ -13,6 +13,7 @@ import h5py
 import imageio
 from scipy.spatial.transform import Rotation as R
 import robocasa.environments.kitchen.composite.bimanual.wash_and_return_plates  # noqa: F401
+from robocasa.studio.catalog import DEFAULT_BENCHMARK_CAMERAS
 from robosuite.environments.base import MujocoEnv
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -36,20 +37,21 @@ def load_episode_state(cfg: TaskConfig, sub: Subtask, gen_name: str, ep_idx: int
     return loaded_export["state"][ep_start:ep_end]
 
 
-def setup() -> tuple:
-    """Load config + boundaries/active-arms/pivots, build the single birdview env."""
+def setup(render: bool = True) -> tuple:
+    """Load config + boundaries/active-arms/pivots, build the env at DEFAULT_BENCHMARK_CAMERAS. render=False skips offscreen rendering (evaluate.py doesn't need frames)."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--task-config", required=True)
+    ap.add_argument("--n-episodes", type=int, default=None, help="overrides task config's n_gen_per_source (matches augment.py's --n-episodes)")
     args = ap.parse_args()
     cfg = load_task_config(args.task_config)
-    gen_name = f"test_{cfg.n_gen_per_source}"
+    gen_name = f"test_{args.n_episodes or cfg.n_gen_per_source}"
 
     boundaries = json.load(open(f"{cfg.repo_root}/data/{cfg.source_prefix}/subtask_frames.json"))["subtasks"]
     active_arms = json.load(open(f"{cfg.repo_root}/data/{cfg.source_prefix}/active_arms.json"))
     pivots = json.load(open(f"{cfg.repo_root}/data/{cfg.source_prefix}/rotation_pivots.json"))
 
     states_full = h5py.File(cfg.demo_path, "r")["data/demo_0/states"][()]
-    env = build_robosuite_env(cfg, cfg.cameras["birdview"], 480, 480)
+    env = build_robosuite_env(cfg, list(DEFAULT_BENCHMARK_CAMERAS), 480, 480, render=render)
 
     return cfg, gen_name, boundaries, active_arms, pivots, states_full, env
 
@@ -102,8 +104,8 @@ def precompute(cfg: TaskConfig, boundaries: dict, active_arms: dict, states_full
     return passthrough_targets, orig_final_ee, orig_traj_ee
 
 
-def track_and_step(env: MujocoEnv, camera_name: str, active_parts: list) -> np.ndarray:
-    """Steps once, tracking active_parts (list of ('right'|'left', (7,)[pos,axisangle,grip])); returns the rendered frame."""
+def track_and_step(env: MujocoEnv, camera_names: list, active_parts: list) -> np.ndarray:
+    """Steps once, tracking active_parts (list of ('right'|'left', (7,)[pos,axisangle,grip])); returns camera_names' frames concatenated side by side."""
     action_dict = {}
     for side, ep_state_row in active_parts:
         cur_pos, cur_quat = get_ee(env, side)
@@ -117,10 +119,10 @@ def track_and_step(env: MujocoEnv, camera_name: str, active_parts: list) -> np.n
         action_dict[f"{side}_gripper"] = gripper_cmd
     full_action = env.robots[0].composite_controller.create_action_vector(action_dict)
     obs, _, _, _ = env.step(full_action)
-    return obs[f"{camera_name}_image"][::-1]
+    return np.concatenate([obs[f"{cam}_image"] for cam in camera_names], axis=1)[::-1]
 
 
-def render_episode(cfg: TaskConfig, gen_name: str, env: MujocoEnv, camera_name: str, active_arms: dict, pivots: dict,
+def render_episode(cfg: TaskConfig, gen_name: str, env: MujocoEnv, camera_names: list, active_arms: dict, pivots: dict,
                     passthrough_targets: dict, orig_final_ee: dict, orig_traj_ee: dict, ep_idx: int, out_path: str, subs_to_run: set):
     """Replay one episode continuously across subs_to_run, per-subtask-kind, write the video."""
     frames = []
@@ -136,7 +138,7 @@ def render_episode(cfg: TaskConfig, gen_name: str, env: MujocoEnv, camera_name: 
             trans_vec = ep_state[-1, :3] - orig_final_pos
             set_body_offset(env, part.translate_body, trans_vec)
             for t in range(ep_state.shape[0]):
-                frames.append(track_and_step(env, camera_name, [(arm, ep_state[t])]))
+                frames.append(track_and_step(env, camera_names, [(arm, ep_state[t])]))
             print(f"  subtask {sub.id} (translate, {arm}): T={ep_state.shape[0]}, trans_vec={trans_vec}")
 
         elif sub.kind in ("rotate_single", "rotate_dual"):
@@ -160,7 +162,7 @@ def render_episode(cfg: TaskConfig, gen_name: str, env: MujocoEnv, camera_name: 
                     delta = recover_angle_deg(part_orig_trajs[arm][t], part_states[arm][t, :3], part_pivots[arm], part_axes[arm])
                     set_joint_angle_from_base(env, joints[arm], part_bases[arm], np.deg2rad(delta))
                     step_parts.append((arm, part_states[arm][t]))
-                frames.append(track_and_step(env, camera_name, step_parts))
+                frames.append(track_and_step(env, camera_names, step_parts))
             for arm in arms:
                 finals[arm] = recover_angle_deg(part_orig_trajs[arm][-1], part_states[arm][-1, :3], part_pivots[arm], part_axes[arm])
             print(f"  subtask {sub.id} ({sub.kind}, {'/'.join(arms)}): T={T}, " + ", ".join(f"final_swing_{arm}={finals[arm]:.1f}" for arm in arms))
@@ -168,7 +170,7 @@ def render_episode(cfg: TaskConfig, gen_name: str, env: MujocoEnv, camera_name: 
         elif sub.kind == "passthrough":
             arm, targets = passthrough_targets[sub.id]
             for t in range(targets.shape[0]):
-                frames.append(track_and_step(env, camera_name, [(arm, targets[t])]))
+                frames.append(track_and_step(env, camera_names, [(arm, targets[t])]))
             print(f"  subtask {sub.id} (passthrough, {arm}): T={targets.shape[0]}")
 
     imageio.mimwrite(out_path, frames, fps=30)
@@ -178,14 +180,14 @@ def render_episode(cfg: TaskConfig, gen_name: str, env: MujocoEnv, camera_name: 
 def main():
     """Render N_EPS episodes over SUBS subtasks (env vars)."""
     cfg, gen_name, boundaries, active_arms, pivots, states_full, env = setup()
-    camera_name = cfg.cameras["birdview"]
+    camera_names = list(DEFAULT_BENCHMARK_CAMERAS)
     passthrough_targets, orig_final_ee, orig_traj_ee = precompute(cfg, boundaries, active_arms, states_full, env)
 
     subs_to_run = set(os.environ.get("SUBS", "".join(sub.id for sub in cfg.subtasks)))
     n_eps = int(os.environ.get("N_EPS", "1"))
     for ep in range(n_eps):
         out = f"{cfg.repo_root}/data/videos/{cfg.source_prefix}_full9_sim_{ep}.mp4"
-        render_episode(cfg, gen_name, env, camera_name, active_arms, pivots,
+        render_episode(cfg, gen_name, env, camera_names, active_arms, pivots,
                         passthrough_targets, orig_final_ee, orig_traj_ee, ep, out, subs_to_run)
 
 

@@ -181,3 +181,6 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+.DS_Store
+data/**/wash_plates*

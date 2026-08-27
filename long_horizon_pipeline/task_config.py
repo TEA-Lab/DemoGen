@@ -81,8 +81,8 @@ def load_task_config(path: str) -> TaskConfig:
     )
 
 
-def build_robosuite_env(cfg: TaskConfig, camera_names: list, height: int, width: int, depths: bool = False) -> MujocoEnv:
-    """Create + reset a robosuite env from the recorded demo's model_xml/env_args, at the given camera config."""
+def build_robosuite_env(cfg: TaskConfig, camera_names: list, height: int, width: int, depths: bool = False, render: bool = True) -> MujocoEnv:
+    """Create + reset a robosuite env from the recorded demo's model_xml/env_args, at the given camera config. render=False skips offscreen rendering entirely -- for state-only replay (evaluate.py), that's the dominant per-step cost."""
     demo_file = h5py.File(cfg.demo_path, "r")
     demo_group = demo_file["data/demo_0"]
     model_xml = demo_group.attrs["model_file"]
@@ -91,8 +91,8 @@ def build_robosuite_env(cfg: TaskConfig, camera_names: list, height: int, width:
     env_kwargs.pop("use_camera_obs", None)
 
     env = robosuite.make(
-        env_name=env_args["env_name"], has_renderer=False, has_offscreen_renderer=True,
-        use_camera_obs=True, camera_names=camera_names, camera_heights=height,
+        env_name=env_args["env_name"], has_renderer=False, has_offscreen_renderer=render,
+        use_camera_obs=render, camera_names=camera_names, camera_heights=height,
         camera_widths=width, camera_depths=depths, **env_kwargs,
     )
     env.reset()
